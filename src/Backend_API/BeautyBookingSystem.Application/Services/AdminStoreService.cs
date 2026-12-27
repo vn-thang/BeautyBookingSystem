@@ -13,6 +13,7 @@ using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using AutoMapper.QueryableExtensions;
 using BeautyBookingSystem.Domain.Constants;
+using Microsoft.Extensions.Logging;
 
 namespace BeautyBookingSystem.Application.Services
 {
@@ -21,12 +22,21 @@ namespace BeautyBookingSystem.Application.Services
         private readonly IUnitOfWork _unitOfWork;
         private readonly IMapper _mapper;
         private readonly INotificationService _notificationService;
+        private readonly IAdminAuditService _adminAuditService;
+        private readonly ILogger<AdminStoreService> _logger;
 
-        public AdminStoreService(IUnitOfWork unitOfWork, IMapper mapper, INotificationService notificationService)
+        public AdminStoreService(
+            IUnitOfWork unitOfWork,
+            IMapper mapper,
+            INotificationService notificationService,
+            IAdminAuditService adminAuditService,
+            ILogger<AdminStoreService> logger)
         {
             _unitOfWork = unitOfWork;
             _mapper = mapper;
             _notificationService = notificationService;
+            _adminAuditService = adminAuditService;
+            _logger = logger;
         }
 
     public async Task<PagedResponse<StoreAdminDto>> GetStoresAsync(StoreFilterRequest request)
@@ -120,6 +130,12 @@ namespace BeautyBookingSystem.Application.Services
 
             _unitOfWork.StoreRepository.Update(store);
             var result = await _unitOfWork.SaveChangesAsync() > 0;
+            await TryRecordAuditAsync(
+                request.IsApproved ? "ApproveStore" : "RejectStore",
+                "Store",
+                id.ToString(),
+                $"Monthly fee {monthlyFee:N0}đ; trial {freeTrialDays} days.",
+                result);
             
             if (result)
             {
@@ -164,6 +180,12 @@ namespace BeautyBookingSystem.Application.Services
 
             _unitOfWork.StoreRepository.Update(store);
             var result = await _unitOfWork.SaveChangesAsync() > 0;
+            await TryRecordAuditAsync(
+                "ChangeStoreStatus",
+                "Store",
+                id.ToString(),
+                $"Changed approval status to {request.NewStatus}.",
+                result);
 
             if (result)
             {
@@ -190,7 +212,42 @@ namespace BeautyBookingSystem.Application.Services
             store.MonthlyAppFee = request.MonthlyAppFee;
 
             _unitOfWork.StoreRepository.Update(store);
-            return await _unitOfWork.SaveChangesAsync() > 0;
+            var result = await _unitOfWork.SaveChangesAsync() > 0;
+            await TryRecordAuditAsync(
+                "UpdateStoreFeeConfig",
+                "Store",
+                id.ToString(),
+                $"CommissionRate={request.CommissionRate}; MonthlyAppFee={request.MonthlyAppFee}.",
+                result);
+            return result;
+        }
+
+        private async Task TryRecordAuditAsync(
+            string action,
+            string targetType,
+            string targetId,
+            string details,
+            bool success)
+        {
+            try
+            {
+                await _adminAuditService.RecordAsync(
+                    action,
+                    targetType,
+                    targetId,
+                    details,
+                    success,
+                    null);
+            }
+            catch (Exception exception)
+            {
+                _logger.LogWarning(
+                    exception,
+                    "Could not persist admin audit event {Action} for {TargetType} {TargetId}.",
+                    action,
+                    targetType,
+                    targetId);
+            }
         }
 
         public async Task<IEnumerable<StoreDropdownDto>> GetStoresForDropdownAsync()

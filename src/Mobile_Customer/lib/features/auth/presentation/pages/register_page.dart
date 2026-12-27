@@ -6,6 +6,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 
 import '../../../../core/screens/custom_webview_screen.dart';
+import '../../../../core/config/app_config.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_decorations.dart';
 import '../../../../core/theme/app_text_styles.dart';
@@ -66,7 +67,7 @@ class _RegisterPageState extends State<RegisterPage> {
       MaterialPageRoute(
         builder: (context) => const CustomWebViewScreen(
           title: 'Điều khoản và Chính sách',
-          url: 'http://localhost:5173/chinh-sach-chung',
+          url: AppConfig.policyUrl,
         ),
       ),
     );

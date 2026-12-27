@@ -9,21 +9,21 @@ const PageHeader = ({ title, showBack = false, extra }) => {
   const navigate = useNavigate();
 
   return (
-    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px' }}>
+    <div className="page-header">
       <Space size="middle">
         {showBack && (
-          <Button 
-            type="text" 
-            icon={<ArrowLeftOutlined />} 
-            onClick={() => navigate(-1)} 
-            style={{ color: '#64748b', backgroundColor: '#f1f5f9', borderRadius: '8px' }}
+          <Button
+            type="default"
+            aria-label="Quay lại"
+            icon={<ArrowLeftOutlined />}
+            onClick={() => navigate(-1)}
           />
         )}
-        <Title level={4} style={{ margin: 0, color: '#1E293B', fontWeight: 700 }}>
+        <Title level={3} className="page-header-title">
           {title}
         </Title>
       </Space>
-      {extra && <div>{extra}</div>}
+      {extra && <div className="page-header-extra">{extra}</div>}
     </div>
   );
 };

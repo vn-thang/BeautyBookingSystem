@@ -2,16 +2,17 @@ import 'dart:io';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:flutter/material.dart';
+import '../constant/api_constants.dart';
 
 class BackendUploadService {
-  static const String baseUrl = 'http://192.168.1.145:5294';
-
   static Future<String?> uploadImage(
     File imageFile, {
     String folderName = 'general',
   }) async {
     try {
-      final Uri url = Uri.parse('$baseUrl/api/media/upload?folder=$folderName');
+      final Uri url = Uri.parse(
+        '${ApiConstants.baseUrl}/api/media/upload?folder=$folderName',
+      );
 
       final request = http.MultipartRequest('POST', url);
 

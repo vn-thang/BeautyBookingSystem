@@ -19,6 +19,8 @@ dist/
 build/
 .env
 .env.local
+.env.*
+!.env.example
 .eslintcache
 
 # Flutter / Dart (Mobile)

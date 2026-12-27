@@ -21,5 +21,9 @@ namespace BeautyBookingSystem.Domain.Entities
         public string? VnpTransactionNo { get; set; } 
         public string? VnpPayDate { get; set; }
         public DateTime? PaidAt { get; set; }
+        public DateTime? RefundedAt { get; set; }
+        public string? RefundReason { get; set; }
+        public string? RefundResponseCode { get; set; }
+        public string? RefundResponseMessage { get; set; }
     }
 }

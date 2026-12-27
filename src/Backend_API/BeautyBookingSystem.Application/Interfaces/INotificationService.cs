@@ -17,5 +17,7 @@ namespace BeautyBookingSystem.Application.Interfaces
         Task<bool> MarkAllAsReadAsync();
         Task CreateAndSendNotificationAsync(int userId, string title, string message, NotificationType type);
         Task SendBookingReminderAsync(int bookingId);
+        Task<int> ProcessPendingPushNotificationsAsync();
+        Task<bool> RetryPushNotificationAsync(int notificationId);
     }
 }

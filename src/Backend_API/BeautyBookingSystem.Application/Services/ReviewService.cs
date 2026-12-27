@@ -68,7 +68,7 @@ namespace BeautyBookingSystem.Application.Services
                 NotificationType.SystemAlert
             );
         }
-        catch (Exception ex)
+        catch (Exception)
         {
         }
     }

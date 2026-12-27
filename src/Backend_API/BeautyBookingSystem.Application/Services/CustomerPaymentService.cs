@@ -5,6 +5,7 @@ using BeautyBookingSystem.Domain.Entities;
 using BeautyBookingSystem.Domain.Enums;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using System;
 using System.Linq;
 using System.Threading.Tasks;
@@ -16,49 +17,81 @@ namespace BeautyBookingSystem.Application.Services
         private readonly IUnitOfWork _unitOfWork;
         private readonly ICustomerVnPayService _vnPayService;
         private readonly INotificationService _notificationService; 
+        private readonly ILogger<CustomerPaymentService> _logger;
         
         public CustomerPaymentService(
             IUnitOfWork unitOfWork, 
             ICustomerVnPayService vnPayService,
-            INotificationService notificationService) 
+            INotificationService notificationService,
+            ILogger<CustomerPaymentService> logger)
         {
             _unitOfWork = unitOfWork;
             _vnPayService = vnPayService;
             _notificationService = notificationService;
+            _logger = logger;
         }
 
-        public async Task<PaymentCreationResult> CreatePaymentAsync(CreatePaymentRequest req, string ipAddress)
+        public async Task<PaymentCreationResult> CreatePaymentAsync(
+            int customerId,
+            CreatePaymentRequest req,
+            string ipAddress)
         {
-            if (req.BookingId <= 0) throw new Exception("BookingId invalid");
-            if (req.Amount <= 0) throw new Exception("Amount invalid");
+            if (req.BookingId <= 0)
+                throw new BadRequestException("BookingId invalid.");
+            if (req.Amount <= 0)
+                throw new BadRequestException("Amount invalid.");
+            if (req.PaymentMethod != PaymentMethod.VNPAY)
+                throw new BadRequestException("VNPay payment method is required.");
 
-            var booking = await _unitOfWork.BookingRepository.GetByIdWithDetailsAsync(req.BookingId);
-            if (booking == null) throw new Exception("Booking not found");
+            using var transaction = await _unitOfWork.BeginTransactionAsync(
+                System.Data.IsolationLevel.Serializable);
+            await _unitOfWork.AcquireResourceLockAsync($"booking-payments:{req.BookingId}");
 
-            var successfulPayments = booking.Payments.Where(p => p.Status == PaymentStatus.Success).ToList();
-            var paidAmount = successfulPayments.Sum(p => p.Amount);
-            var remainingAmount = booking.FinalPrice - paidAmount;
-            if (remainingAmount < 0) remainingAmount = 0;
+            var booking = await _unitOfWork.BookingRepository
+                .GetByIdWithDetailsAsync(req.BookingId);
+            if (booking == null)
+                throw new NotFoundException("Booking not found.");
+            if (booking.CustomerId != customerId)
+                throw new UnauthorizedAccessException("Booking does not belong to the current customer.");
+            if (booking.Status == BookingStatus.Cancelled || booking.Status == BookingStatus.Completed)
+                throw new BadRequestException("Payment is not allowed for a closed booking.");
+
+            var successfulPayments = booking.Payments
+                .Where(payment => payment.Status == PaymentStatus.Success)
+                .ToList();
+            var paidAmount = successfulPayments.Sum(payment => payment.Amount);
+            var remainingAmount = Math.Max(0, booking.FinalPrice - paidAmount);
+            if (remainingAmount == 0)
+                throw new BadRequestException("Booking is already fully paid.");
 
             PaymentType ResolvePaymentType(decimal amount)
             {
-                if (booking.DepositAmount > 0 && successfulPayments.Count == 0 && amount == booking.DepositAmount)
+                if (booking.DepositAmount > 0 &&
+                    booking.DepositAmount < booking.FinalPrice &&
+                    successfulPayments.Count == 0 &&
+                    amount == booking.DepositAmount)
                     return PaymentType.Deposit;
-                if (amount == booking.FinalPrice || amount == remainingAmount)
-                    return PaymentType.Full;
 
-                throw new Exception("Số tiền thanh toán không hợp lệ");
+                if (amount == remainingAmount)
+                {
+                    return successfulPayments.Any(payment => payment.PaymentType == PaymentType.Deposit)
+                        ? PaymentType.Remaining
+                        : PaymentType.Full;
+                }
+
+                throw new BadRequestException("Số tiền thanh toán không hợp lệ.");
             }
 
             var paymentType = ResolvePaymentType(req.Amount);
 
             var expireTime = DateTime.UtcNow.AddMinutes(-15);
-            
-            var activePayment = booking.Payments.FirstOrDefault(p => 
-                p.PaymentMethod == req.PaymentMethod && 
-                p.Status == PaymentStatus.Pending && 
-                p.Amount == req.Amount &&              
-                p.CreatedAt > expireTime);             
+
+            var activePayment = booking.Payments.FirstOrDefault(payment =>
+                payment.PaymentMethod == req.PaymentMethod &&
+                payment.Status == PaymentStatus.Pending &&
+                payment.Amount == req.Amount &&
+                payment.PaymentType == paymentType &&
+                payment.CreatedAt > expireTime);
 
             if (activePayment == null)
             {
@@ -69,209 +102,280 @@ namespace BeautyBookingSystem.Application.Services
                     PaymentMethod = req.PaymentMethod,
                     PaymentType = paymentType,
                     Status = PaymentStatus.Pending,
-                    CreatedAt = DateTime.UtcNow 
+                    CreatedAt = DateTime.UtcNow
                 };
-                
+
                 await _unitOfWork.PaymentRepository.AddAsync(activePayment);
-                await _unitOfWork.SaveChangesAsync(); 
+                await _unitOfWork.SaveChangesAsync();
             }
 
-            var url = _vnPayService.CreatePaymentUrl(activePayment, req, ipAddress);
+            await transaction.CommitAsync();
 
+            var url = _vnPayService.CreatePaymentUrl(activePayment, req, ipAddress);
             return new PaymentCreationResult
             {
                 Url = url,
                 PaymentId = activePayment.Id,
                 BookingId = activePayment.BookingId,
-                Amount = req.Amount
+                Amount = activePayment.Amount
             };
         }
 
-       public async Task<(bool Success, string Message)> ProcessVnpayCallbackAsync(IQueryCollection query)
-{
-    var vnPayResult = _vnPayService.ValidateCallback(query);
-            
-    if (!vnPayResult.IsValidSignature)
-        return (false, vnPayResult.Message);
-
-    if (string.IsNullOrWhiteSpace(vnPayResult.OrderId) || !vnPayResult.OrderId.StartsWith("PAY_"))
-        return (false, "Invalid order id");
-
-    if (!int.TryParse(vnPayResult.OrderId.Replace("PAY_", ""), out var paymentId))
-        return (false, "Invalid payment id");
-
-    var payment = await _unitOfWork.PaymentRepository.GetByIdAsync(paymentId);
-    if (payment == null) return (false, "Payment not found");
-    if (payment.Status == PaymentStatus.Success) return (true, "Already processed");
-
-    var booking = await _unitOfWork.BookingRepository.GetByIdWithDetailsAsync(payment.BookingId);
-    if (booking == null) return (false, "Booking not found");
-
-    if (vnPayResult.ResponseCode == "00" && vnPayResult.TransactionStatus == "00")
-    {
-        payment.Status = PaymentStatus.Success;
-        payment.PaidAt = DateTime.UtcNow;
-       payment.TransactionId = vnPayResult.OrderId;      
-        payment.VnpTransactionNo = vnPayResult.TransactionId; 
-        payment.VnpPayDate = vnPayResult.PayDate;
-        _unitOfWork.PaymentRepository.Update(payment);
-
-        var duplicatePendingPayments = booking.Payments
-            .Where(p => p.Status == PaymentStatus.Pending 
-                     && p.Id != payment.Id 
-                     && p.PaymentType == payment.PaymentType)
-            .ToList();
-
-        foreach (var dupPayment in duplicatePendingPayments)
+        public async Task<(bool Success, string Message)> ProcessVnpayCallbackAsync(IQueryCollection query)
         {
-            dupPayment.Status = PaymentStatus.Failed;
-            _unitOfWork.PaymentRepository.Update(dupPayment);
-        }
+            var result = _vnPayService.ValidateCallback(query);
+            if (!result.IsValidSignature)
+                return (false, result.Message);
 
-        string notificationTitle = "";
-        string notificationMessage = "";
+            const string orderPrefix = "PAY_";
+            if (!result.OrderId.StartsWith(orderPrefix, StringComparison.Ordinal) ||
+                !int.TryParse(result.OrderId.Substring(orderPrefix.Length), out var paymentId))
+            {
+                return (false, "Invalid payment reference.");
+            }
 
-        if (payment.PaymentType == PaymentType.Deposit)
-        {
-            if (booking.Status == BookingStatus.Pending)
+            var initialPayment = await _unitOfWork.PaymentRepository.GetQueryable()
+                .AsNoTracking()
+                .FirstOrDefaultAsync(candidate => candidate.Id == paymentId);
+            if (initialPayment == null)
+                return (false, "Payment not found.");
+
+            using var transaction = await _unitOfWork.BeginTransactionAsync(
+                System.Data.IsolationLevel.ReadCommitted);
+            await _unitOfWork.AcquireResourceLockAsync(
+                $"booking-payments:{initialPayment.BookingId}");
+
+            var payment = await _unitOfWork.PaymentRepository.GetByIdAsync(paymentId);
+            if (payment == null)
+                return (false, "Payment not found.");
+            if (payment.PaymentMethod != PaymentMethod.VNPAY)
+                return (false, "Payment method does not match the callback.");
+            if (payment.Amount != result.Amount)
+                return (false, "Payment amount does not match the callback.");
+            if (payment.Status == PaymentStatus.Success)
+            {
+                await transaction.CommitAsync();
+                return (true, "Already processed.");
+            }
+            if (payment.Status != PaymentStatus.Pending)
+                return (false, "Payment is not pending.");
+
+            var booking = await _unitOfWork.BookingRepository
+                .GetByIdWithDetailsAsync(payment.BookingId);
+            if (booking == null)
+                return (false, "Booking not found.");
+
+            if (result.ResponseCode != "00" || result.TransactionStatus != "00")
+            {
+                payment.Status = PaymentStatus.Failed;
+                _unitOfWork.PaymentRepository.Update(payment);
+                await _unitOfWork.SaveChangesAsync();
+                await transaction.CommitAsync();
+                return (false, "Payment failed.");
+            }
+
+            await _unitOfWork.AcquireResourceLockAsync($"store-wallet:{booking.StoreId}");
+            var store = await _unitOfWork.StoreRepository.GetByIdFreshAsync(booking.StoreId);
+            if (store == null)
+                return (false, "Store not found.");
+
+            payment.Status = PaymentStatus.Success;
+            payment.PaidAt = DateTime.UtcNow;
+            payment.TransactionId = result.OrderId;
+            payment.VnpTransactionNo = result.TransactionId;
+            payment.VnpPayDate = result.PayDate;
+            _unitOfWork.PaymentRepository.Update(payment);
+
+            foreach (var duplicate in booking.Payments.Where(other =>
+                         other.Id != payment.Id &&
+                         other.Status == PaymentStatus.Pending &&
+                         other.PaymentType == payment.PaymentType))
+            {
+                duplicate.Status = PaymentStatus.Failed;
+                _unitOfWork.PaymentRepository.Update(duplicate);
+            }
+
+            if (payment.PaymentType == PaymentType.Deposit &&
+                booking.Status == BookingStatus.Pending)
+            {
                 booking.Status = BookingStatus.DepositPaid;
-                
-            notificationTitle = "💸 Cọc thành công";
-            notificationMessage = $"Bạn đã thanh toán tiền cọc thành công qua VNPay cho lịch hẹn #{booking.Id}. Cửa hàng sẽ sớm xếp thợ cho bạn!";
-        }
-        else if (payment.PaymentType == PaymentType.Full || payment.PaymentType == PaymentType.Remaining)
-        {
-            if (booking.Status == BookingStatus.Pending || booking.Status == BookingStatus.DepositPaid)
-                booking.Status = BookingStatus.DepositPaid; 
+            }
+            else if ((payment.PaymentType == PaymentType.Full ||
+                      payment.PaymentType == PaymentType.Remaining) &&
+                     (booking.Status == BookingStatus.Pending ||
+                      booking.Status == BookingStatus.DepositPaid))
+            {
+                booking.Status = BookingStatus.DepositPaid;
+            }
 
-            notificationTitle = "✅ Thanh toán thành công";
-            notificationMessage = $"Bạn đã thanh toán chi phí qua VNPay cho lịch hẹn #{booking.Id}. Cửa hàng sẽ sớm xếp thợ cho bạn!";
-        }
+            _unitOfWork.BookingRepository.Update(booking);
 
-        _unitOfWork.BookingRepository.Update(booking);
-
-        var store = await _unitOfWork.StoreRepository.GetByIdAsync(booking.StoreId);
-        if (store != null)
-        {
-            decimal balanceBefore = store.WalletBalance;
+            var balanceBefore = store.WalletBalance;
             store.WalletBalance += payment.Amount;
             _unitOfWork.StoreRepository.Update(store);
-            string transactionDescription = payment.PaymentType == PaymentType.Deposit 
-            ? $"Cộng tiền cọc cho đơn hàng #{booking.Id}" 
-            : $"Cộng tiền thanh toán cho đơn hàng #{booking.Id}";
-            var walletTransaction = new WalletTransaction
+            await _unitOfWork.WalletTransactionRepository.AddAsync(new WalletTransaction
             {
                 StoreId = store.Id,
-                Type = TransactionType.TopUp, 
+                Type = TransactionType.TopUp,
                 Amount = payment.Amount,
                 BalanceBefore = balanceBefore,
                 BalanceAfter = store.WalletBalance,
                 Status = TransactionStatus.Completed,
-                Description = transactionDescription,
+                Description = payment.PaymentType == PaymentType.Deposit
+                    ? $"Cộng tiền cọc cho đơn hàng #{booking.Id}"
+                    : $"Cộng tiền thanh toán cho đơn hàng #{booking.Id}",
                 CreatedAt = DateTime.UtcNow
-            };
-            await _unitOfWork.WalletTransactionRepository.AddAsync(walletTransaction);
-        }
+            });
 
-        await _unitOfWork.SaveChangesAsync();
+            await _unitOfWork.SaveChangesAsync();
+            await transaction.CommitAsync();
 
-        try 
-        {
-            if (booking.CustomerId.HasValue)
+            try
             {
-                await _notificationService.CreateAndSendNotificationAsync(
-                    booking.CustomerId.Value, notificationTitle, notificationMessage, NotificationType.BookingUpdate
-                );
-            }
+                if (booking.CustomerId.HasValue)
+                {
+                    await _notificationService.CreateAndSendNotificationAsync(
+                        booking.CustomerId.Value,
+                        payment.PaymentType == PaymentType.Deposit
+                            ? "💸 Cọc thành công"
+                            : "✅ Thanh toán thành công",
+                        $"Thanh toán qua VNPay cho lịch hẹn #{booking.Id} thành công.",
+                        NotificationType.BookingUpdate);
+                }
 
-            if (store != null)
-            {
-              string description = payment.PaymentType == PaymentType.Deposit 
-            ? $"Nhận tiền cọc đơn hàng #{booking.Id}" 
-            : $"Nhận tiền thanh toán đơn hàng #{booking.Id}";
                 await _notificationService.CreateAndSendNotificationAsync(
                     store.OwnerId,
                     "💰 Nhận tiền thành công",
-                    $"Khách hàng vừa thanh toán {payment.Amount:N0}đ ({description}) qua VNPay cho lịch hẹn #{booking.Id}. Số tiền đã được cộng vào ví của bạn.",
-                    NotificationType.SystemAlert 
-                );
+                    $"Đã cộng {payment.Amount:N0}đ vào ví cho lịch hẹn #{booking.Id}.",
+                    NotificationType.SystemAlert);
             }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex,
+                    "VNPay payment {PaymentId} committed but notification delivery failed.",
+                    payment.Id);
+            }
+
+            return (true, "Payment confirmed.");
         }
-        catch (Exception ex)
+
+
+        public async Task<bool> RefundPaymentAsync(
+            int paymentId,
+            int storeId,
+            string cancelBy = "System")
         {
+            var initialPayment = await _unitOfWork.PaymentRepository.GetQueryable()
+                .AsNoTracking()
+                .Include(candidate => candidate.Booking)
+                .FirstOrDefaultAsync(candidate =>
+                    candidate.Id == paymentId &&
+                    candidate.Booking.StoreId == storeId);
+
+            if (initialPayment == null)
+                throw new NotFoundException("Không tìm thấy giao dịch này.");
+            if (initialPayment.PaymentMethod != PaymentMethod.VNPAY)
+                throw new BadRequestException("VNPay refund can only be used for VNPay payments.");
+
+            using var transaction = _unitOfWork.HasActiveTransaction
+                ? null
+                : await _unitOfWork.BeginTransactionAsync(
+                    System.Data.IsolationLevel.ReadCommitted);
+            await _unitOfWork.AcquireResourceLockAsync(
+                $"booking-payments:{initialPayment.BookingId}");
+
+            var payment = await _unitOfWork.PaymentRepository.GetQueryable()
+                .Include(candidate => candidate.Booking)
+                .FirstOrDefaultAsync(candidate =>
+                    candidate.Id == paymentId &&
+                    candidate.Booking.StoreId == storeId);
+
+            if (payment == null)
+                throw new NotFoundException("Không tìm thấy giao dịch này.");
+            if (payment.Status == PaymentStatus.Refunded)
+            {
+                if (transaction != null)
+                    await transaction.CommitAsync();
+                return true;
+            }
+            if (payment.Status != PaymentStatus.Success)
+                throw new BadRequestException("Giao dịch chưa thành công, không thể hoàn tiền.");
+            if (string.IsNullOrEmpty(payment.VnpPayDate) ||
+                string.IsNullOrEmpty(payment.VnpTransactionNo))
+            {
+                throw new BadRequestException(
+                    "Thiếu thông tin giao dịch gốc từ VNPay, không thể tự động hoàn tiền.");
+            }
+
+            await _unitOfWork.AcquireResourceLockAsync($"store-wallet:{storeId}");
+
+            var refundResult = await _vnPayService.RefundAsync(
+                vnp_TxnRef: $"PAY_{payment.Id}",
+                vnp_TransactionDate: payment.VnpPayDate,
+                amount: payment.Amount,
+                createBy: cancelBy,
+                vnp_TransactionNo: payment.VnpTransactionNo);
+
+            if (!refundResult.IsSuccess)
+            {
+                payment.RefundResponseCode = refundResult.ResponseCode;
+                payment.RefundResponseMessage = refundResult.Message;
+                payment.RefundReason = cancelBy;
+                _unitOfWork.PaymentRepository.Update(payment);
+                await _unitOfWork.SaveChangesAsync();
+                throw new BadRequestException(
+                    $"VNPay từ chối hoàn tiền: {refundResult.ResponseCode} - {refundResult.Message}");
+            }
+
+            var store = await _unitOfWork.StoreRepository.GetByIdFreshAsync(storeId);
+            if (store == null)
+                throw new NotFoundException("Không tìm thấy cửa hàng.");
+
+            payment.Status = PaymentStatus.Refunded;
+            payment.RefundedAt = DateTime.UtcNow;
+            payment.RefundReason = cancelBy;
+            payment.RefundResponseCode = refundResult.ResponseCode;
+            payment.RefundResponseMessage = refundResult.Message;
+            _unitOfWork.PaymentRepository.Update(payment);
+
+            var balanceBefore = store.WalletBalance;
+            store.WalletBalance -= payment.Amount;
+            _unitOfWork.StoreRepository.Update(store);
+            await _unitOfWork.WalletTransactionRepository.AddAsync(new WalletTransaction
+            {
+                StoreId = store.Id,
+                Type = TransactionType.ClawbackDeposit,
+                Amount = payment.Amount,
+                BalanceBefore = balanceBefore,
+                BalanceAfter = store.WalletBalance,
+                Status = TransactionStatus.Completed,
+                Description = $"Trừ tiền do hoàn thanh toán đơn #{payment.BookingId}",
+                CreatedAt = DateTime.UtcNow
+            });
+
+            await _unitOfWork.SaveChangesAsync();
+            if (transaction != null)
+                await transaction.CommitAsync();
+
+            if (transaction != null && payment.Booking.CustomerId.HasValue)
+            {
+                try
+                {
+                    await _notificationService.CreateAndSendNotificationAsync(
+                        payment.Booking.CustomerId.Value,
+                        "🔄 Thông báo hoàn tiền",
+                        $"Số tiền {payment.Amount:N0}đ của lịch hẹn #{payment.BookingId} đã được hoàn lại qua VNPay.",
+                        NotificationType.SystemAlert);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex,
+                        "VNPay refund {PaymentId} committed but notification delivery failed.",
+                        payment.Id);
+                }
+            }
+
+            return true;
         }
-
-        return (true, "Confirm Success");
-    }
-            
-    payment.Status = PaymentStatus.Failed;
-    _unitOfWork.PaymentRepository.Update(payment);
-    await _unitOfWork.SaveChangesAsync();
-
-    return (false, "Payment failed");
-}
-
-
-   public async Task<bool> RefundPaymentAsync(int paymentId, int storeId, string cancelBy = "System")
-{
-    var payment = await _unitOfWork.PaymentRepository.GetQueryable()
-        .Include(p => p.Booking)
-        .FirstOrDefaultAsync(p => p.Id == paymentId && p.Booking.StoreId == storeId);
-
-    if (payment == null) throw new NotFoundException("Không tìm thấy giao dịch này.");
-    if (payment.Status != PaymentStatus.Success) throw new Exception("Giao dịch chưa thành công, không thể hoàn tiền.");
-
-    if (string.IsNullOrEmpty(payment.VnpPayDate) || string.IsNullOrEmpty(payment.VnpTransactionNo))
-        throw new Exception("Thiếu thông tin giao dịch gốc từ VNPay (VnpPayDate hoặc VnpTransactionNo). Không thể tự động hoàn tiền.");
-
-    var refundResult = await _vnPayService.RefundAsync(
-        vnp_TxnRef: $"PAY_{payment.Id}",         
-        vnp_TransactionDate: payment.VnpPayDate,  
-        amount: payment.Amount,
-        createBy: cancelBy, 
-        vnp_TransactionNo: payment.VnpTransactionNo 
-    );
-
-    if (!refundResult.IsSuccess)
-        throw new Exception($"VNPay từ chối hoàn tiền: Code: {refundResult.ResponseCode} - {refundResult.Message}");
-
-    payment.Status = PaymentStatus.Refunded;
-    _unitOfWork.PaymentRepository.Update(payment);
-
-    var store = await _unitOfWork.StoreRepository.GetByIdAsync(payment.Booking.StoreId);
-    if (store != null)
-    {
-        decimal balanceBefore = store.WalletBalance;
-        store.WalletBalance -= payment.Amount;
-        _unitOfWork.StoreRepository.Update(store);
-        
-        var walletTx = new WalletTransaction
-        {
-            StoreId = store.Id,
-            Type = TransactionType.ClawbackDeposit, 
-            Amount = payment.Amount,
-            BalanceBefore = balanceBefore,
-            BalanceAfter = store.WalletBalance,
-            Status = TransactionStatus.Completed,
-            Description = $"Hệ thống trừ tiền do hoàn thanh toán đơn #{payment.BookingId}",
-            CreatedAt = DateTime.UtcNow
-        };
-        await _unitOfWork.WalletTransactionRepository.AddAsync(walletTx);
-    }
-
-    var result = await _unitOfWork.SaveChangesAsync() > 0;
-
-    if (result && payment.Booking.CustomerId.HasValue)
-    {
-        await _notificationService.CreateAndSendNotificationAsync(
-            payment.Booking.CustomerId.Value,
-            "🔄 Thông báo hoàn tiền",
-            $"Số tiền {payment.Amount:N0}đ của lịch hẹn #{payment.BookingId} đã được hoàn lại qua VNPay.",
-            NotificationType.SystemAlert
-        );
-    }
-
-    return result;
-}
     }
 }

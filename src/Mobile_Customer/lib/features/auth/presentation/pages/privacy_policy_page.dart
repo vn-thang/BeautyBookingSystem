@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../../../core/config/app_config.dart';
 import '../../../../core/screens/custom_webview_screen.dart';
 
 class PrivacyPolicyPage extends StatelessWidget {
@@ -9,7 +10,7 @@ class PrivacyPolicyPage extends StatelessWidget {
   Widget build(BuildContext context) {
     return const CustomWebViewScreen(
       title: 'Chính sách bảo mật',
-      url: 'http://localhost:5173/chinh-sach-chung',
+      url: AppConfig.policyUrl,
     );
   }
 }

@@ -50,11 +50,11 @@ class BookingItem {
   });
 
   factory BookingItem.fromJson(Map<String, dynamic> json) {
-   DateTime? parseDate(dynamic v) {
+    DateTime? parseDate(dynamic v) {
       if (v == null) return null;
       if (v is String) {
         if (!v.endsWith('Z')) {
-          v = '${v}Z'; 
+          v = '${v}Z';
         }
         return DateTime.tryParse(v);
       }
@@ -153,6 +153,8 @@ class BookingItem {
         return 'Hoàn thành'; // Completed
       case 4:
         return 'Đã hủy'; // Cancelled
+      case 5:
+        return 'Không đến'; // NoShow
       default:
         return 'Không xác định';
     }
@@ -199,7 +201,7 @@ class BookingServiceItem {
   });
 
   factory BookingServiceItem.fromJson(Map<String, dynamic> json) {
-   DateTime parseDate(dynamic v) {
+    DateTime parseDate(dynamic v) {
       if (v == null) return DateTime.now();
       if (v is String) {
         if (!v.endsWith('Z')) {
@@ -286,19 +288,19 @@ class BookingPaymentItem {
     this.paidAt,
   });
 
- factory BookingPaymentItem.fromJson(Map<String, dynamic> json) {
-  DateTime? parseDate(dynamic v) {
-    if (v == null) return null;
-    
-    if (v is String) {
-      if (!v.endsWith('Z')) {
-        v = '${v}Z';
+  factory BookingPaymentItem.fromJson(Map<String, dynamic> json) {
+    DateTime? parseDate(dynamic v) {
+      if (v == null) return null;
+
+      if (v is String) {
+        if (!v.endsWith('Z')) {
+          v = '${v}Z';
+        }
+        return DateTime.tryParse(v)?.toLocal();
       }
-      return DateTime.tryParse(v)?.toLocal();
+      if (v is DateTime) return v.toLocal();
+      return null;
     }
-    if (v is DateTime) return v.toLocal();
-    return null;
-  }
 
     int parseInt(dynamic v, [int fallback = 0]) {
       if (v is int) return v;

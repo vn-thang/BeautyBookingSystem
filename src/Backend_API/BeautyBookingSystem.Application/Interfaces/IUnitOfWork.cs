@@ -12,6 +12,7 @@ namespace BeautyBookingSystem.Application.Interfaces
 {
     public interface IUnitOfWork : IDisposable
     {
+        bool HasActiveTransaction { get; }
         IGenericRepository<Store> StoreRepository { get; }
         IGenericRepository<StoreOperatingHour> StoreOperatingHourRepository { get; }
         IGenericRepository<User> UserRepository { get; }
@@ -29,6 +30,7 @@ namespace BeautyBookingSystem.Application.Interfaces
         ISearchHistoryRepository SearchHistories { get; }
 
         IGenericRepository<Notification> NotificationRepository { get; }
+        IGenericRepository<AdminAuditLog> AdminAuditLogRepository { get; }
         IGenericRepository<WalletTransaction> WalletTransactionRepository { get; }
         IGenericRepository<SystemConfig> SystemConfigRepository { get; }
         IGenericRepository<SystemContent> SystemContentRepository { get; }
@@ -40,6 +42,7 @@ namespace BeautyBookingSystem.Application.Interfaces
         Task<IDbContextTransaction> BeginTransactionAsync(
         IsolationLevel isolationLevel = IsolationLevel.ReadCommitted
     );
+        Task AcquireResourceLockAsync(string resourceKey);
         Task<int> SaveChangesAsync();
     }
 }

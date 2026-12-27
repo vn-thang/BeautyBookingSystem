@@ -9,7 +9,10 @@ import {
   SettingOutlined,  
   LogoutOutlined,
   HistoryOutlined,
-  BankOutlined
+  BankOutlined,
+  AuditOutlined,
+  BellOutlined,
+  FileSearchOutlined
 } from '@ant-design/icons';
 
 export const adminMenuItems = [
@@ -33,6 +36,33 @@ export const adminMenuItems = [
                 key: '/finance/withdrawals',
                 icon: <BankOutlined />,
                 label: 'Yêu cầu rút tiền',
+            },
+            {
+                key: '/finance/reconciliation',
+                icon: <AuditOutlined />,
+                label: 'Đối soát thanh toán',
+            },
+            {
+                key: '/finance/monthly-billing',
+                icon: <HistoryOutlined />,
+                label: 'Phí hàng tháng',
+            },
+        ],
+    },
+    {
+        key: 'operations',
+        icon: <SettingOutlined />,
+        label: 'Giám sát vận hành',
+        children: [
+            {
+                key: '/operations/notification-delivery',
+                icon: <BellOutlined />,
+                label: 'Gửi thông báo',
+            },
+            {
+                key: '/operations/audit-logs',
+                icon: <FileSearchOutlined />,
+                label: 'Nhật ký quản trị',
             },
         ],
     },

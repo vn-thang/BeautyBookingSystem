@@ -70,7 +70,7 @@ public async Task<List<StoreBookingListDto>> GetBookingsAsync(
             DateTimeKind.Utc);
 
         query = query.Where(b =>
-            b.CreatedAt >= start);
+            b.BookingDetails.Any(detail => detail.AppointmentDate >= start));
     }
 
     // Filter đến ngày
@@ -81,7 +81,7 @@ public async Task<List<StoreBookingListDto>> GetBookingsAsync(
             DateTimeKind.Utc);
 
         query = query.Where(b =>
-            b.CreatedAt < end);
+            b.BookingDetails.Any(detail => detail.AppointmentDate < end));
     }
 
     var bookings = await query
@@ -90,6 +90,72 @@ public async Task<List<StoreBookingListDto>> GetBookingsAsync(
 
     return _mapper.Map<List<StoreBookingListDto>>(bookings);
 }
+
+        public async Task<List<StoreCalendarBookingDto>> GetCalendarBookingsAsync(
+            DateTime fromDate,
+            DateTime toDate,
+            int? staffId = null)
+        {
+            if (fromDate.Date > toDate.Date)
+                throw new BadRequestException("Ngày bắt đầu không được sau ngày kết thúc.");
+
+            if ((toDate.Date - fromDate.Date).TotalDays > 30)
+                throw new BadRequestException("Khoảng lịch tối đa là 31 ngày.");
+
+            var start = DateTime.SpecifyKind(fromDate.Date, DateTimeKind.Utc);
+            var end = DateTime.SpecifyKind(toDate.Date.AddDays(1), DateTimeKind.Utc);
+            var storeId = await _currentUserService.GetCurrentStoreIdAsync();
+
+            var bookings = await _unitOfWork.BookingRepository.GetQueryable()
+                .AsNoTracking()
+                .Where(booking =>
+                    booking.StoreId == storeId &&
+                    booking.BookingDetails.Any(detail =>
+                        detail.AppointmentDate >= start &&
+                        detail.AppointmentDate < end &&
+                        (!staffId.HasValue || detail.StaffId == staffId)))
+                .Include(booking => booking.Customer)
+                .Include(booking => booking.BookingDetails)
+                    .ThenInclude(detail => detail.Service)
+                .Include(booking => booking.BookingDetails)
+                    .ThenInclude(detail => detail.Staff)
+                .ToListAsync();
+
+            return bookings
+                .Select(booking => new StoreCalendarBookingDto
+                {
+                    Id = booking.Id,
+                    CustomerName = booking.Customer?.FullName ??
+                                   booking.WalkInCustomerName ??
+                                   "Khách vãng lai",
+                    CustomerPhone = booking.Customer?.Phone ??
+                                    booking.WalkInCustomerPhone ??
+                                    string.Empty,
+                    AvatarUrl = booking.Customer?.AvatarUrl,
+                    FinalPrice = booking.FinalPrice,
+                    Status = booking.Status.ToString(),
+                    Appointments = booking.BookingDetails
+                        .Where(detail =>
+                            detail.AppointmentDate >= start &&
+                            detail.AppointmentDate < end &&
+                            (!staffId.HasValue || detail.StaffId == staffId))
+                        .OrderBy(detail => detail.AppointmentDate)
+                        .ThenBy(detail => detail.StartTime)
+                        .Select(detail => new StoreCalendarAppointmentDto
+                        {
+                            AppointmentDate = detail.AppointmentDate,
+                            StartTime = detail.StartTime,
+                            EndTime = detail.EndTime,
+                            StaffId = detail.StaffId,
+                            StaffName = detail.Staff?.FullName,
+                            ServiceName = detail.Service.Name
+                        })
+                        .ToList()
+                })
+                .OrderBy(booking => booking.Appointments[0].AppointmentDate)
+                .ThenBy(booking => booking.Appointments[0].StartTime)
+                .ToList();
+        }
 
         public async Task<StoreBookingDetailDto> GetBookingDetailAsync(int bookingId)
         {
@@ -169,12 +235,32 @@ public async Task<List<AvailableStaffDto>> GetAvailableStaffsAsync(
         {
             int storeId = await _currentUserService.GetCurrentStoreIdAsync();
 
+            using var transaction = await _unitOfWork.BeginTransactionAsync(
+                System.Data.IsolationLevel.ReadCommitted);
+            await _unitOfWork.AcquireResourceLockAsync($"booking-state:{bookingId}");
+
             var booking = await _unitOfWork.BookingRepository.GetQueryable()
                 .Include(b => b.BookingDetails)
                 .FirstOrDefaultAsync(b => b.Id == bookingId && b.StoreId == storeId);
 
             if (booking == null)
                 throw new NotFoundException("Không tìm thấy đơn đặt lịch!");
+
+            if (booking.Status != BookingStatus.Pending &&
+                booking.Status != BookingStatus.DepositPaid)
+            {
+                throw new BadRequestException(
+                    "Chỉ có thể phân công và xác nhận lịch đang chờ cửa hàng xử lý.");
+            }
+
+            foreach (var date in booking.BookingDetails
+                         .Select(detail => detail.AppointmentDate.Date)
+                         .Distinct()
+                         .OrderBy(date => date))
+            {
+                await _unitOfWork.AcquireResourceLockAsync(
+                    $"booking-slot:{storeId}:{date:yyyyMMdd}");
+            }
 
             if (request != null && request.Assignments != null && request.Assignments.Any())
             {
@@ -205,6 +291,7 @@ public async Task<List<AvailableStaffDto>> GetAvailableStaffsAsync(
 
             _unitOfWork.BookingRepository.Update(booking);
             var result = await _unitOfWork.SaveChangesAsync() > 0;
+            await transaction.CommitAsync();
 
             if (result &&  booking.CustomerId.HasValue)
             {
@@ -224,6 +311,11 @@ public async Task<List<AvailableStaffDto>> GetAvailableStaffsAsync(
         int storeId = await _currentUserService.GetCurrentStoreIdAsync();
         int currentUserId = _currentUserService.GetUserId(); 
 
+        using var transaction = await _unitOfWork.BeginTransactionAsync(
+            System.Data.IsolationLevel.ReadCommitted);
+        await _unitOfWork.AcquireResourceLockAsync($"booking-payments:{bookingId}");
+        await _unitOfWork.AcquireResourceLockAsync($"booking-state:{bookingId}");
+
         var booking = await _unitOfWork.BookingRepository.GetQueryable()
             .Include(b => b.BookingDetails)
             .Include(b => b.Payments)
@@ -235,6 +327,20 @@ public async Task<List<AvailableStaffDto>> GetAvailableStaffsAsync(
         if (!Enum.TryParse<BookingStatus>(request.Status, true, out var newStatus))
         {
             throw new BadRequestException("Trạng thái không hợp lệ!"); 
+        }
+
+        if (!IsAllowedStoreTransition(booking.Status, newStatus))
+        {
+            throw new BadRequestException(
+                $"Không thể chuyển trạng thái từ {booking.Status} sang {newStatus}.");
+        }
+
+        if (booking.Status == BookingStatus.Completed &&
+            newStatus == BookingStatus.Completed)
+        {
+            await transaction.CommitAsync();
+            await _storeWalletService.ProcessBookingCommissionAsync(booking.Id);
+            return true;
         }
 
         booking.Status = newStatus;
@@ -249,54 +355,22 @@ public async Task<List<AvailableStaffDto>> GetAvailableStaffsAsync(
     booking.CancelledBy = CancelledByType.Store;
     booking.CancelReason = request.CancelReason;
 
+    if (booking.Payments.Any(payment =>
+            payment.PaymentMethod == PaymentMethod.VNPAY &&
+            payment.Status == PaymentStatus.Success))
+    {
+        throw new BadRequestException(
+            "Hoàn tiền VNPay trước khi hủy đơn để tránh đánh dấu giao dịch đã hoàn khi cổng thanh toán chưa xử lý.");
+    }
+
     foreach (var detail in booking.BookingDetails)
     {
         detail.Status = BookingDetailStatus.Cancelled;
     }
 
-    bool isRefunded = false;
-
-    var vnPayDeposit = booking.Payments.FirstOrDefault(p =>
-        p.PaymentMethod == PaymentMethod.VNPAY &&
-        p.Status == PaymentStatus.Success);
-
-    if (vnPayDeposit != null)
-    {
-        // ===== FAKE REFUND SANDBOX =====
-
-        vnPayDeposit.Status = PaymentStatus.Refunded;
-
-        _unitOfWork.PaymentRepository.Update(vnPayDeposit);
-
-        var store = await _unitOfWork.StoreRepository
-            .GetByIdAsync(booking.StoreId);
-
-        if (store != null)
-        {
-            decimal balanceBefore = store.WalletBalance;
-
-            store.WalletBalance -= vnPayDeposit.Amount;
-
-            _unitOfWork.StoreRepository.Update(store);
-
-            await _unitOfWork.WalletTransactionRepository.AddAsync(
-                new WalletTransaction
-                {
-                    StoreId = store.Id,
-                    BookingId = booking.Id,
-                    Type = TransactionType.ClawbackDeposit,
-                    Amount = vnPayDeposit.Amount,
-                    BalanceBefore = balanceBefore,
-                    BalanceAfter = store.WalletBalance,
-                    Status = TransactionStatus.Completed,
-                    Description = $"Hoàn tiền booking #{booking.Id}",
-                    CreatedAt = DateTime.UtcNow
-                }
-            );
-        }
-
-        isRefunded = true;
-    }
+    bool isRefunded = booking.Payments.Any(payment =>
+        payment.PaymentMethod == PaymentMethod.VNPAY &&
+        payment.Status == PaymentStatus.Refunded);
 
     if (isRefunded)
     {
@@ -305,7 +379,7 @@ public async Task<List<AvailableStaffDto>> GetAvailableStaffsAsync(
 
         customerNotificationMessage =
             $"Cửa hàng đã hủy lịch hẹn #{booking.Id}. " +
-            $"Số tiền {vnPayDeposit?.Amount:N0}đ đã được hoàn về ví/thẻ của bạn trong vài giờ tới.";
+            "Khoản thanh toán đã được hoàn qua VNPay.";
     }
     else
     {
@@ -331,33 +405,30 @@ public async Task<List<AvailableStaffDto>> GetAvailableStaffsAsync(
 
                 if (!isFullyPaid)
                 {
-                    var pendingPayment = booking.Payments.FirstOrDefault(p => p.Status == PaymentStatus.Pending);
-                    
-                    if (pendingPayment != null)
+                    var pendingCodPayment = booking.Payments.FirstOrDefault(p =>
+                        p.Status == PaymentStatus.Pending &&
+                        p.PaymentMethod == PaymentMethod.COD);
+
+                    if (pendingCodPayment != null)
                     {
-                        pendingPayment.Status = PaymentStatus.Success;
-                        pendingPayment.PaidAt = DateTime.UtcNow;
-                        pendingPayment.TransactionId = $"STORE_RECV_{DateTime.UtcNow.Ticks}"; 
+                        var remainingAmount = booking.FinalPrice - totalPaidAmount;
+                        if (pendingCodPayment.Amount < remainingAmount)
+                        {
+                            throw new BadRequestException(
+                                "Số tiền COD chờ thu không đủ để hoàn tất đơn. Vui lòng đối soát thanh toán.");
+                        }
+
+                        pendingCodPayment.Status = PaymentStatus.Success;
+                        pendingCodPayment.PaidAt = DateTime.UtcNow;
+                        pendingCodPayment.TransactionId =
+                            $"STORE_RECV_{DateTime.UtcNow.Ticks}";
                     }
                     else
                     {
                         decimal remainingAmount = booking.FinalPrice - totalPaidAmount;
-                        
                         if (remainingAmount > 0)
-                        {
-                            var remainingPayment = new Payment
-                            {
-                                BookingId = booking.Id, 
-                                PaymentMethod = PaymentMethod.COD, 
-                                PaymentType = booking.DepositAmount > 0 ? PaymentType.Remaining : PaymentType.Full, 
-                                Amount = remainingAmount,
-                                Status = PaymentStatus.Success, 
-                                PaidAt = DateTime.UtcNow,
-                                TransactionId = $"STORE_RECV_{DateTime.UtcNow.Ticks}"
-                            };
-
-                            await _unitOfWork.PaymentRepository.AddAsync(remainingPayment);
-                        }
+                            throw new BadRequestException(
+                                "Đơn chưa thanh toán đủ. Chỉ thanh toán COD mới có thể được cửa hàng xác nhận thu tại quầy.");
                     }
                 }
 
@@ -367,6 +438,7 @@ public async Task<List<AvailableStaffDto>> GetAvailableStaffsAsync(
         }
         _unitOfWork.BookingRepository.Update(booking);
         await _unitOfWork.SaveChangesAsync();
+        await transaction.CommitAsync();
         if (booking.CustomerId.HasValue) 
     {
         if (!string.IsNullOrEmpty(customerNotificationTitle))
@@ -401,6 +473,20 @@ public async Task<List<AvailableStaffDto>> GetAvailableStaffsAsync(
     }
         return true; 
         }
+
+        private static bool IsAllowedStoreTransition(
+            BookingStatus current,
+            BookingStatus next) =>
+            current switch
+            {
+                BookingStatus.Pending or BookingStatus.DepositPaid =>
+                    next == BookingStatus.Cancelled,
+                BookingStatus.Confirmed =>
+                    next is BookingStatus.Completed or BookingStatus.Cancelled,
+                BookingStatus.Completed =>
+                    next == BookingStatus.Completed,
+                _ => false
+            };
 
        public async Task<BookingResponseDto> CreateStoreBookingAsync(
     CreateStoreBookingRequest request)
@@ -480,6 +566,11 @@ public async Task<List<AvailableStaffDto>> GetAvailableStaffsAsync(
     var detailDtos = new List<BookingDetailResponseDto>();
     var currentStartTime = firstItem.StartTime;
 
+    using var transaction = await _unitOfWork.BeginTransactionAsync(
+        System.Data.IsolationLevel.ReadCommitted);
+    await _unitOfWork.AcquireResourceLockAsync(
+        $"booking-slot:{storeId}:{appointmentDate:yyyyMMdd}");
+
     for (int i = 0; i < serviceItems.Count; i++)
     {
         var item = serviceItems[i];
@@ -505,6 +596,19 @@ public async Task<List<AvailableStaffDto>> GetAvailableStaffsAsync(
                 throw new InvalidOperationException(
                     $"Nhân viên ID {item.StaffId} đang bận hoặc nghỉ trong khung giờ {startTime} - {endTime}.");
         }
+            else
+            {
+                var availableStaffs = await GetAvailableStaffsAsync(
+                    appointmentDate,
+                    startTime,
+                    endTime);
+                var assignedStaff = availableStaffs.FirstOrDefault();
+                if (assignedStaff == null)
+                    throw new InvalidOperationException(
+                        $"Không còn nhân viên phù hợp cho khung giờ {startTime} - {endTime}.");
+
+                item.StaffId = assignedStaff.Id;
+            }
 
         var detail = new BookingDetail
         {
@@ -561,6 +665,7 @@ public async Task<List<AvailableStaffDto>> GetAvailableStaffsAsync(
     await _unitOfWork.PaymentRepository.AddAsync(payment);
 
     await _unitOfWork.SaveChangesAsync();
+    await transaction.CommitAsync();
 
     return new BookingResponseDto
     {
@@ -633,7 +738,7 @@ public async Task<List<AvailableStaffDto>> GetAvailableStaffsAsync(
             IsAvailable = isAvailable
         });
 
-        currentTime = endTime;
+        currentTime = currentTime.Add(TimeSpan.FromMinutes(30));
     }
 
     return slots;

@@ -15,11 +15,16 @@ namespace BeautyBookingSystem.API.Controllers
     {
         private readonly IConfiguration _config;
         private readonly ICustomerPaymentService _paymentService;
+        private readonly ICurrentUserService _currentUserService;
 
-        public PaymentsController(IConfiguration config, ICustomerPaymentService paymentService)
+        public PaymentsController(
+            IConfiguration config,
+            ICustomerPaymentService paymentService,
+            ICurrentUserService currentUserService)
         {
             _config = config;
             _paymentService = paymentService;
+            _currentUserService = currentUserService;
         }
 
         [HttpPost("vnpay/create")]
@@ -28,7 +33,10 @@ namespace BeautyBookingSystem.API.Controllers
             try
             {
                 var ipAddress = HttpContext.Connection.RemoteIpAddress?.ToString() ?? "127.0.0.1";
-                var result = await _paymentService.CreatePaymentAsync(req, ipAddress);
+                var result = await _paymentService.CreatePaymentAsync(
+                    _currentUserService.GetUserId(),
+                    req,
+                    ipAddress);
                 return Ok(result);
             }
             catch (Exception ex)
@@ -110,28 +118,5 @@ namespace BeautyBookingSystem.API.Controllers
                     </html>
                     ", "text/html; charset=utf-8"); 
         }
-        [HttpPost("vnpay/refund/{paymentId}")]
-public async Task<IActionResult> RefundVnpay(int paymentId, [FromQuery] int storeId)
-{
-    try
-    {
-        var result = await _paymentService.RefundPaymentAsync(paymentId, storeId, "Admin_API");
-        
-        if (result)
-        {
-            return Ok(new 
-            { 
-                Success = true,
-                Message = "Hoàn tiền VNPay thành công. Số dư ví cửa hàng đã được cập nhật." 
-            });
-        }
-        
-        return BadRequest(new { Success = false, Message = "Xử lý hoàn tiền thất bại." });
-    }
-    catch (Exception ex)
-    {
-        return BadRequest(new { Success = false, Message = ex.Message });
-    }
-}
     }
 }

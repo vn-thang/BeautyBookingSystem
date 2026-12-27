@@ -17,7 +17,7 @@ const TopStores = ({ data }) => {
                 let color = '#cbd5e1'; 
                 if (index === 0) color = '#facc15'; 
                 if (index === 1) color = '#94a3b8'; 
-                if (index === 2) color = '#f87171'; 
+                if (index === 2) color = '#C17A2C';
                 
                 return index < 3 ? (
                     <CrownOutlined style={{ color, fontSize: '22px' }} />
@@ -48,7 +48,11 @@ const TopStores = ({ data }) => {
             dataIndex: 'totalRevenue',
             key: 'totalRevenue',
             align: 'right',
-            render: (val) => <Text style={{ color: '#10b981', fontWeight: 700, fontSize: '15px' }}>{val?.toLocaleString()} ₫</Text>
+            render: (val) => (
+                <Text style={{ color: '#168A68', fontWeight: 700 }}>
+                    {Number(val || 0).toLocaleString('vi-VN')} ₫
+                </Text>
+            )
         }
     ];
 

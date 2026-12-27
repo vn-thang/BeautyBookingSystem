@@ -4,10 +4,12 @@ using BeautyBookingSystem.Domain.Entities;
 using BeautyBookingSystem.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
+using System.Buffers.Binary;
 using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Tasks;
 
@@ -16,6 +18,7 @@ namespace BeautyBookingSystem.Infrastructure.Repositories
     public class UnitOfWork : IUnitOfWork
     {
         private readonly AppDbContext _context;
+        public bool HasActiveTransaction => _context.Database.CurrentTransaction != null;
         public IGenericRepository<User> UserRepository { get; private set; }
         public IGenericRepository<Store> StoreRepository { get; private set; }
         public IGenericRepository<StoreOperatingHour> StoreOperatingHourRepository { get; private set; }
@@ -31,6 +34,7 @@ namespace BeautyBookingSystem.Infrastructure.Repositories
         public ICustomerFavoriteRepository CustomerFavoriteRepository { get; private set; }
         public ISearchHistoryRepository SearchHistories { get; private set; }
         public IGenericRepository<Notification> NotificationRepository { get; private set; }
+        public IGenericRepository<AdminAuditLog> AdminAuditLogRepository { get; private set; }
         public IGenericRepository<WalletTransaction> WalletTransactionRepository { get; private set; }
         public IGenericRepository<SystemConfig> SystemConfigRepository { get; private set; }
         public IGenericRepository<SystemContent> SystemContentRepository { get; private set; }
@@ -57,6 +61,7 @@ namespace BeautyBookingSystem.Infrastructure.Repositories
             SearchHistories = new SearchHistoryRepository(_context);
 
             NotificationRepository = new GenericRepository<Notification>(_context);
+            AdminAuditLogRepository = new GenericRepository<AdminAuditLog>(_context);
             WalletTransactionRepository = new GenericRepository<WalletTransaction>(_context);
             SystemConfigRepository = new GenericRepository<SystemConfig>(_context);
             SystemContentRepository = new GenericRepository<SystemContent>(_context);
@@ -80,5 +85,25 @@ namespace BeautyBookingSystem.Infrastructure.Repositories
 {
     return await _context.Database.BeginTransactionAsync(isolationLevel);
 }
+
+        public async Task AcquireResourceLockAsync(string resourceKey)
+        {
+            if (_context.Database.CurrentTransaction == null)
+            {
+                throw new InvalidOperationException(
+                    "A transaction must be active before acquiring a resource lock.");
+            }
+
+            if (!_context.Database.IsNpgsql())
+            {
+                return;
+            }
+
+            var hash = SHA256.HashData(Encoding.UTF8.GetBytes(resourceKey));
+            var lockKey = BinaryPrimitives.ReadInt64BigEndian(hash);
+
+            await _context.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT pg_advisory_xact_lock({lockKey})");
+        }
     }
 }

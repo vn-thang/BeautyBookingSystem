@@ -1,0 +1,107 @@
+name: CI and Render deployment
+
+on:
+  push:
+    branches: [develop]
+  pull_request:
+    branches: [develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: beauty_booking_tests
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d beauty_booking_tests"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+      - name: Restore
+        run: dotnet restore src/Backend_API/BeautyBookingSystem.sln
+      - name: Build
+        run: dotnet build src/Backend_API/BeautyBookingSystem.sln --no-restore --configuration Release
+      - name: Test
+        run: dotnet test src/Backend_API/BeautyBookingSystem.Tests/BeautyBookingSystem.Tests.csproj --no-build --configuration Release
+        env:
+          BEAUTY_BOOKING_TEST_POSTGRES: Host=localhost;Port=5432;Database=beauty_booking_tests;Username=postgres;Password=postgres
+
+  web-admin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: src/Web_Admin/package-lock.json
+      - run: npm ci
+        working-directory: src/Web_Admin
+      - run: npm run build
+        working-directory: src/Web_Admin
+
+  mobile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        project:
+          - src/Mobile_Customer
+          - src/Mobile_Store
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+        working-directory: ${{ matrix.project }}
+      - run: flutter analyze --no-fatal-warnings --no-fatal-infos
+        working-directory: ${{ matrix.project }}
+      - run: flutter test
+        working-directory: ${{ matrix.project }}
+
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build API image
+        run: docker build --file src/Backend_API/Dockerfile src/Backend_API
+
+  deploy-render:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+    needs: [backend, web-admin, mobile, container]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Render deploy hook
+        env:
+          RENDER_DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+        run: |
+          if [ -z "$RENDER_DEPLOY_HOOK" ]; then
+            echo "::warning::RENDER_DEPLOY_HOOK is not configured; build passed but deployment was skipped."
+            exit 0
+          fi
+          curl --fail --silent --show-error --request POST "$RENDER_DEPLOY_HOOK"

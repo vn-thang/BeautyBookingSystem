@@ -71,14 +71,13 @@ const SystemConfigModal = ({ isOpen, onClose, onSuccess, editingConfig }) => {
             confirmLoading={submitting}
             okText="Lưu thiết lập"
             cancelText="Hủy bỏ"
-            okButtonProps={{ style: { backgroundColor: '#4318FF' } }}
             width={500}
             centered
-            destroyOnClose
+            destroyOnHidden
             title={
                 <Space style={{ marginBottom: 12 }}>
-                    <div style={{ backgroundColor: '#F5F3FF', padding: '8px', borderRadius: '50%', display: 'flex' }}>
-                        <SettingOutlined style={{ color: '#4318FF', fontSize: '18px' }} />
+                    <div style={{ backgroundColor: '#F4EFFA', padding: '8px', borderRadius: '50%', display: 'flex' }}>
+                        <SettingOutlined style={{ color: '#7652B5', fontSize: '18px' }} />
                     </div>
                     <Text strong style={{ fontSize: 18, color: '#1E293B' }}>Chỉnh sửa thông số</Text>
                 </Space>
@@ -90,7 +89,7 @@ const SystemConfigModal = ({ isOpen, onClose, onSuccess, editingConfig }) => {
                         <Text type="secondary" style={{ fontSize: 12, textTransform: 'uppercase', letterSpacing: '1px', color: '#64748b' }}>
                             Mã hệ thống ({editingConfig?.type})
                         </Text>
-                        <Title level={5} style={{ margin: 0, color: '#4318FF' }}>
+                        <Title level={5} style={{ margin: 0, color: '#7652B5' }}>
                             {editingConfig?.key}
                         </Title>
                         <Paragraph type="secondary" style={{ fontSize: 13, marginTop: 8, marginBottom: 0, fontStyle: 'italic', color: '#475569' }}>

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { DatePicker, message, Spin, Row, Col } from 'antd';
-import dayjs from 'dayjs'; 
+import { Alert, Button, DatePicker, Row, Col, Space } from 'antd';
+import { ReloadOutlined } from '@ant-design/icons';
+import dayjs from 'dayjs';
 
 import { dashboardApi } from '../api/dashboardApi';
 import StatsCards from '../components/StatsCards'; 
@@ -9,17 +10,18 @@ import TopStores from '../components/TopStores';
 import StatusPieChart from '../components/StatusPieChart';
 import PendingActions from '../components/PendingActions';
 import PageHeader from '../../../components/PageHeader';
-import FilterBar from '../../../components/FilterBar';
 
 const { RangePicker } = DatePicker;
 
 const DashboardPage = () => {
     const [loading, setLoading] = useState(false);
     const [dashboardData, setDashboardData] = useState(null);
+    const [errorMessage, setErrorMessage] = useState('');
     const [dateRange, setDateRange] = useState([dayjs().subtract(30, 'day'), dayjs()]);
 
     const fetchDashboardData = useCallback(async (dates) => {
         setLoading(true);
+        setErrorMessage('');
         try {
             const fromDate = (dates && dates[0]) ? dates[0].startOf('day').format('YYYY-MM-DDTHH:mm:ss') : undefined;
             const toDate = (dates && dates[1]) ? dates[1].endOf('day').format('YYYY-MM-DDTHH:mm:ss') : undefined;
@@ -29,7 +31,9 @@ const DashboardPage = () => {
                 setDashboardData(res.data || res); 
             }
         } catch (error) {
-            message.error('Không thể tải dữ liệu tổng quan hệ thống!');
+            setErrorMessage(
+                error.response?.data?.message || 'Không thể tải dữ liệu tổng quan hệ thống.',
+            );
         } finally {
             setLoading(false);
         }
@@ -39,31 +43,44 @@ const DashboardPage = () => {
         fetchDashboardData(dateRange);
     }, [dateRange, fetchDashboardData]);
 
-    if (loading && !dashboardData) {
-        return (
-            <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100vh', background: '#f8fafc' }}>
-                <Spin size="large" description="Đang tải dữ liệu tổng quan..." />
-            </div>
-        );
-    }
-
     return (
-        <div style={{ width: '100%', flex: 1, minWidth: 0 }}>
-            <PageHeader 
-                title="Bảng điều khiển Admin (Dashboard)" 
+        <div className="dashboard-page">
+            <PageHeader
+                title="Tổng quan hệ thống"
                 extra={
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <span style={{ color: '#64748b', fontWeight: 500 }}>Bộ lọc thời gian:</span>
+                    <Space className="dashboard-toolbar" wrap>
+                        <span className="dashboard-date-label">Thời gian</span>
                         <RangePicker 
-                            size="large" 
+                            size="middle"
                             value={dateRange}
-                            onChange={(dates) => setDateRange(dates || null)} 
-                            style={{ borderRadius: '8px', width: '280px' }}
-                            allowClear={true} 
+                            onChange={(dates) => setDateRange(dates)}
+                            allowClear
+                            format="DD/MM/YYYY"
                         />
-                    </div>
+                        <Button
+                            icon={<ReloadOutlined />}
+                            loading={loading}
+                            onClick={() => fetchDashboardData(dateRange)}
+                        >
+                            Làm mới
+                        </Button>
+                    </Space>
                 }
             />
+
+            {errorMessage && (
+                <Alert
+                    className="dashboard-error"
+                    type="error"
+                    showIcon
+                    message={errorMessage}
+                    action={
+                        <Button size="small" danger onClick={() => fetchDashboardData(dateRange)}>
+                            Thử lại
+                        </Button>
+                    }
+                />
+            )}
 
             <StatsCards data={dashboardData} loading={loading} />
 
@@ -75,11 +92,11 @@ const DashboardPage = () => {
                 <RevenueChart data={dashboardData?.revenueChart} />
             </div>
 
-            <Row gutter={[24, 24]}>
-                <Col xs={24} lg={16}>
+            <Row gutter={[16, 16]}>
+                <Col xs={24} xl={14}>
                     <TopStores data={dashboardData?.topStores} />
                 </Col>
-                <Col xs={24} lg={8}>
+                <Col xs={24} xl={10}>
                     <StatusPieChart data={dashboardData?.bookingStatusStats} />
                 </Col>
             </Row>

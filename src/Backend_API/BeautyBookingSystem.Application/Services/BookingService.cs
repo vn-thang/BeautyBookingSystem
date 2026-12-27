@@ -18,7 +18,6 @@ namespace BeautyBookingSystem.Application.Services
         private readonly ISystemConfigService _systemConfigService;
         private readonly ICustomerPaymentService _paymentService;
         private readonly IStoreWalletService _storeWalletService;
-        private static readonly Dictionary<string, SemaphoreSlim> _locks = new();
 
         public BookingService(IUnitOfWork unitOfWork, 
         INotificationService notificationService, 
@@ -32,17 +31,6 @@ namespace BeautyBookingSystem.Application.Services
             _paymentService = paymentService;
             _storeWalletService = storeWalletService;
         }
-
-        private SemaphoreSlim GetLock(string key)
-{
-    lock (_locks)
-    {
-        if (!_locks.ContainsKey(key))
-            _locks[key] = new SemaphoreSlim(1, 1);
-
-        return _locks[key];
-    }
-}
 
         public async Task<BookingResponseDto> CreateBookingAsync(
             int customerId,
@@ -102,7 +90,7 @@ namespace BeautyBookingSystem.Application.Services
             var firstItem = serviceItems.First();
 
             int minHours = await _systemConfigService.GetValueAsync<int>(SystemConfigKeys.BookingMinHours);
-            if (minHours <= 0) minHours = 2;
+            if (minHours <= 0) minHours = 1;
             var bookingDateTime = VietnamTime.ToUtc(
                 firstItem.AppointmentDate.Date.Add(firstItem.StartTime));
             var nowUtc = DateTime.UtcNow;
@@ -132,27 +120,27 @@ namespace BeautyBookingSystem.Application.Services
             var bookingStartTime = firstItem.StartTime;
             var bookingEndTime = bookingStartTime.Add(TimeSpan.FromMinutes(totalDurationMinutes));
 
-          var requestedStaffIds = serviceItems
-    .Select(x => x.StaffId)
-    .Where(x => x.HasValue)
-    .Select(x => x.Value)
-    .Distinct()
-    .ToList();
+            var requestedStaffIds = serviceItems
+                .Where(item => item.StaffId.HasValue)
+                .Select(item => item.StaffId.GetValueOrDefault())
+                .Distinct()
+                .ToList();
 
-if (requestedStaffIds.Count > 1)
-    throw new InvalidOperationException("Tất cả dịch vụ phải dùng cùng một nhân viên hoặc để trống để hệ thống tự chọn");
+            if (requestedStaffIds.Count > 1)
+            {
+                throw new InvalidOperationException(
+                    "Tất cả dịch vụ phải dùng cùng một nhân viên hoặc để trống để hệ thống tự chọn");
+            }
 
 int? requestedStaffId = requestedStaffIds.Count == 1 ? requestedStaffIds[0] : null;
-
-var lockKey = $"booking_{request.StoreId}_{firstItem.AppointmentDate:yyyyMMdd}_{requestedStaffId ?? 0}";
-var semaphore = GetLock(lockKey);
-
-await semaphore.WaitAsync();
 
 using var transaction = await _unitOfWork.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
 
 try
 {
+    await _unitOfWork.AcquireResourceLockAsync(
+        $"booking-slot:{request.StoreId}:{firstItem.AppointmentDate:yyyyMMdd}");
+
     var assignedStaffId = await ResolveAssignedStaffIdAsync(
         request.StoreId,
         firstItem.AppointmentDate,
@@ -394,19 +382,34 @@ try
             };
             
 }
-catch
+catch (Exception exception)
 {
     await transaction.RollbackAsync();
+    for (var current = exception; current != null; current = current.InnerException)
+    {
+        if (current.Message.Contains(
+                "could not serialize access",
+                StringComparison.OrdinalIgnoreCase) ||
+            current.Message.Contains(
+                "40001",
+                StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                "Khung giờ vừa bị người khác đặt mất, vui lòng chọn lại.",
+                exception);
+        }
+    }
+
     throw;
-}
-finally
-{
-    semaphore.Release();
 }
         }
 
         public async Task<bool> RescheduleBookingAsync(int customerId, int bookingId, RescheduleBookingRequest request)
         {
+            using var transaction = await _unitOfWork.BeginTransactionAsync(
+                System.Data.IsolationLevel.ReadCommitted);
+            await _unitOfWork.AcquireResourceLockAsync($"booking-state:{bookingId}");
+
             var booking = await _unitOfWork.BookingRepository.GetByIdWithDetailsAsync(bookingId);
 
             if (booking == null || booking.CustomerId != customerId)
@@ -424,11 +427,19 @@ finally
                     .Add(firstDetail.StartTime));
             var nowUtc = DateTime.UtcNow;
 
-            int minHours = await _systemConfigService.GetValueAsync<int>(SystemConfigKeys.BookingMinHours) > 0
-                        ? await _systemConfigService.GetValueAsync<int>(SystemConfigKeys.BookingMinHours) : 2;
+            var configuredMinHours = await _systemConfigService
+                .GetValueAsync<int>(SystemConfigKeys.BookingMinHours);
+            int minHours = configuredMinHours > 0 ? configuredMinHours : 1;
 
-            if (oldBookingDateTime < nowUtc.AddHours(minHours))
-                throw new InvalidOperationException($"Không thể dời lịch. Hệ thống yêu cầu dời lịch trước tối thiểu {minHours} tiếng.");
+            var configuredRescheduleBeforeHours = await _systemConfigService
+                .GetValueAsync<int>(SystemConfigKeys.RescheduleBeforeHours);
+            int rescheduleBeforeHours = configuredRescheduleBeforeHours > 0
+                ? configuredRescheduleBeforeHours
+                : 2;
+
+            if (oldBookingDateTime < nowUtc.AddHours(rescheduleBeforeHours))
+                throw new InvalidOperationException(
+                    $"Không thể dời lịch. Cần dời trước lịch hẹn ít nhất {rescheduleBeforeHours} tiếng.");
 
             var newBookingDateTime = VietnamTime.ToUtc(
                 request.NewAppointmentDate.Date.Add(request.NewStartTime));
@@ -437,6 +448,20 @@ finally
 
             var totalDurationMinutes = booking.BookingDetails.Sum(d => (d.EndTime - d.StartTime).TotalMinutes);
             var bookingEndTime = request.NewStartTime.Add(TimeSpan.FromMinutes(totalDurationMinutes));
+
+            var bookingDates = new[]
+                {
+                    firstDetail.AppointmentDate.Date,
+                    request.NewAppointmentDate.Date
+                }
+                .Distinct()
+                .OrderBy(date => date);
+
+            foreach (var date in bookingDates)
+            {
+                await _unitOfWork.AcquireResourceLockAsync(
+                    $"booking-slot:{booking.StoreId}:{date:yyyyMMdd}");
+            }
 
             var assignedStaffId = await ResolveAssignedStaffIdAsync(
                 booking.StoreId,
@@ -482,6 +507,7 @@ finally
             }
 
             await _unitOfWork.SaveChangesAsync();
+            await transaction.CommitAsync();
 
             await _notificationService.CreateAndSendNotificationAsync(
                 customerId,
@@ -636,6 +662,11 @@ finally
              int bookingId,
              string? reason)
         {
+            using var transaction = await _unitOfWork.BeginTransactionAsync(
+                System.Data.IsolationLevel.ReadCommitted);
+            await _unitOfWork.AcquireResourceLockAsync($"booking-payments:{bookingId}");
+            await _unitOfWork.AcquireResourceLockAsync($"booking-state:{bookingId}");
+
             var booking = await _unitOfWork.BookingRepository
                 .GetByIdWithDetailsAsync(bookingId);
 
@@ -645,14 +676,15 @@ finally
             if (booking.CustomerId != customerId)
                 throw new UnauthorizedAccessException();
 
-            if (booking.Status == BookingStatus.Cancelled)
-                throw new InvalidOperationException("Booking already cancelled");
+            if (booking.Status == BookingStatus.Cancelled ||
+                booking.Status == BookingStatus.NoShow)
+                throw new InvalidOperationException("Booking is already cancelled or marked as no-show.");
 
             if (booking.Status == BookingStatus.Completed)
                 throw new InvalidOperationException("Completed booking cannot be cancelled");
 
             int cancelBeforeHours = await _systemConfigService.GetValueAsync<int>(SystemConfigKeys.CancelBeforeHours);
-            if (cancelBeforeHours <= 0) cancelBeforeHours = 3;
+            if (cancelBeforeHours <= 0) cancelBeforeHours = 2;
 
             var firstDetail = booking.BookingDetails
                 .OrderBy(d => d.AppointmentDate)
@@ -681,58 +713,26 @@ finally
 
             foreach (var p in booking.Payments.Where(x => x.Status == PaymentStatus.Pending))
             {
-                p.Status = PaymentStatus.Refunded;
+                p.Status = PaymentStatus.Failed;
             }
 
-var vnPayPayment = booking.Payments.FirstOrDefault(p =>
+var vnPayPayments = booking.Payments.Where(p =>
     p.PaymentMethod == PaymentMethod.VNPAY &&
-    p.Status == PaymentStatus.Success);
+    p.Status == PaymentStatus.Success).ToList();
 
 // Có giao dịch VNPay thành công
-if (vnPayPayment != null)
+if (vnPayPayments.Count > 0)
 {
     hasPaid = true;
 
    if (!isLateCancel)
 {
-    // ===== FAKE REFUND =====
-
-    // 1. Cập nhật payment
-    vnPayPayment.Status = PaymentStatus.Refunded;
-
-    // 2. Trừ lại ví store
-    var store = await _unitOfWork.StoreRepository
-        .GetByIdAsync(booking.StoreId);
-
-    if (store != null)
+    foreach (var vnPayPayment in vnPayPayments)
     {
-        decimal balanceBefore = store.WalletBalance;
-
-        store.WalletBalance -= vnPayPayment.Amount;
-
-        // Không cho âm ví
-        if (store.WalletBalance < 0)
-        {
-            store.WalletBalance = 0;
-        }
-
-        _unitOfWork.StoreRepository.Update(store);
-
-        // 3. Ghi lịch sử ví
-        await _unitOfWork.WalletTransactionRepository.AddAsync(
-            new WalletTransaction
-            {
-                StoreId = store.Id,
-                BookingId = booking.Id,
-                Type = TransactionType.ClawbackDeposit,
-                Amount = vnPayPayment.Amount,
-                BalanceBefore = balanceBefore,
-                BalanceAfter = store.WalletBalance,
-                Status = TransactionStatus.Completed,
-                Description = $"Hoàn tiền booking #{booking.Id}",
-                CreatedAt = DateTime.UtcNow
-            }
-        );
+        await _paymentService.RefundPaymentAsync(
+            vnPayPayment.Id,
+            booking.StoreId,
+            "Customer");
     }
 
     isRefunded = true;
@@ -740,11 +740,17 @@ if (vnPayPayment != null)
 else
 {
     isPenaltyApplied = true;
+    if (booking.DepositAmount > 0 &&
+        vnPayPayments.Any(payment => payment.PaymentType == PaymentType.Deposit))
+    {
+        await _storeWalletService.ProcessBookingPenaltyAsync(booking.Id);
+    }
 }
 }
     _unitOfWork.BookingRepository.Update(booking);
 
     await _unitOfWork.SaveChangesAsync();
+    await transaction.CommitAsync();
 
 
     string customerMsg =
@@ -1021,12 +1027,19 @@ else
         }
         public async Task<bool> MarkAsNoShowAsync(int storeId, int bookingId)
         {
+            using var transaction = await _unitOfWork.BeginTransactionAsync(
+                System.Data.IsolationLevel.ReadCommitted);
+            await _unitOfWork.AcquireResourceLockAsync($"booking-payments:{bookingId}");
+            await _unitOfWork.AcquireResourceLockAsync($"booking-state:{bookingId}");
+
             var booking = await _unitOfWork.BookingRepository.GetByIdWithDetailsAsync(bookingId);
 
             if (booking == null || booking.StoreId != storeId)
                 throw new KeyNotFoundException("Không tìm thấy đơn đặt lịch hoặc không có quyền thao tác.");
 
-            if (booking.Status != BookingStatus.Confirmed && booking.Status != BookingStatus.Pending)
+            if (booking.Status != BookingStatus.Confirmed &&
+                booking.Status != BookingStatus.DepositPaid &&
+                booking.Status != BookingStatus.Pending)
                 throw new InvalidOperationException("Trạng thái đơn không hợp lệ để đánh dấu No-Show.");
 
             var firstDetail = booking.BookingDetails
@@ -1037,7 +1050,7 @@ else
             if (firstDetail == null)
                 throw new InvalidOperationException("Đơn đặt lịch không có chi tiết dịch vụ.");
             int graceMinutes = await _systemConfigService.GetValueAsync<int>(SystemConfigKeys.GracePeriodMinutes);
-            if (graceMinutes <= 0) graceMinutes = 30;
+            if (graceMinutes <= 0) graceMinutes = 15;
 
             var bookingDateTime = VietnamTime.ToUtc(
                 DateTime.SpecifyKind(firstDetail.AppointmentDate.Date, DateTimeKind.Unspecified)
@@ -1050,7 +1063,7 @@ else
                 throw new InvalidOperationException($"Chưa hết thời gian giữ chỗ ({graceMinutes} phút). Khách hàng vẫn có thể đến trước {maxAllowedTime:HH:mm}.");
             }
 
-            booking.Status = BookingStatus.Cancelled;
+            booking.Status = BookingStatus.NoShow;
             booking.CancelledBy = CancelledByType.Store;
             booking.CancelReason = "Khách hàng không đến (No-Show)";
 
@@ -1069,18 +1082,29 @@ else
 
             _unitOfWork.BookingRepository.Update(booking);
             await _unitOfWork.SaveChangesAsync();
+
+            if (booking.DepositAmount > 0 &&
+                booking.Payments.Any(payment =>
+                    payment.Status == PaymentStatus.Success &&
+                    payment.PaymentType == PaymentType.Deposit))
+            {
+                await _storeWalletService.ProcessBookingPenaltyAsync(booking.Id);
+            }
+
+            await transaction.CommitAsync();
+
             if (booking.CustomerId.HasValue)
             {
                 await _notificationService.CreateAndSendNotificationAsync(
                     booking.CustomerId.Value,
-                    "⚠️ Đơn đặt lịch bị hủy",
-                    $"Lịch hẹn #{booking.Id} đã bị hủy do bạn đến trễ quá thời gian giữ chỗ ({graceMinutes} phút). Vui lòng liên hệ hotline nếu cần hỗ trợ.",
+                    "⚠️ Đơn đặt lịch bị đánh dấu không đến",
+                    $"Lịch hẹn #{booking.Id} đã được đánh dấu không đến sau thời gian chờ {graceMinutes} phút. Vui lòng liên hệ cửa hàng nếu cần hỗ trợ.",
                     NotificationType.BookingUpdate
                 );
                 int currentNoShowCount = await CountCustomerNoShowsAsync(booking.CustomerId.Value);
 
                 int noShowLimit = await _systemConfigService.GetValueAsync<int>(SystemConfigKeys.NoShowLimit);
-                if (noShowLimit <= 0) noShowLimit = 3;
+                if (noShowLimit <= 0) noShowLimit = 5;
                 bool blockUserIfNoShow = await _systemConfigService.GetValueAsync<bool>(SystemConfigKeys.BlockUserIfNoShow);
 
                 if (blockUserIfNoShow && currentNoShowCount >= noShowLimit)
@@ -1097,7 +1121,7 @@ else
                 {
                     await _notificationService.CreateAndSendNotificationAsync(
                         booking.CustomerId.Value,
-                        "⚠️ Đơn đặt lịch bị hủy",
+                        "⚠️ Đơn đặt lịch bị đánh dấu không đến",
                         $"Lịch hẹn #{booking.Id} đã bị hủy do bạn không đến. Bạn đã vi phạm {currentNoShowCount}/{noShowLimit} lần."
                         + $" Nếu vi phạm quá {noShowLimit} lần, tài khoản sẽ bị hạn chế.",
                         NotificationType.BookingUpdate
@@ -1167,11 +1191,12 @@ else
         private async Task<int> CountCustomerNoShowsAsync(int customerId)
         {
             int noShowCount = await _unitOfWork.BookingRepository.GetQueryable()
-                .Where(b => b.CustomerId == customerId
-                         && b.Status == BookingStatus.Cancelled
-                         && b.CancelledBy == CancelledByType.Store
-                         && b.CancelReason != null
-                         && b.CancelReason.Contains("No-Show"))
+                .Where(b => b.CustomerId == customerId &&
+                    (b.Status == BookingStatus.NoShow ||
+                     (b.Status == BookingStatus.Cancelled &&
+                      b.CancelledBy == CancelledByType.Store &&
+                      b.CancelReason != null &&
+                      b.CancelReason.Contains("No-Show"))))
                 .CountAsync();
 
             return noShowCount;

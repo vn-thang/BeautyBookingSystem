@@ -32,7 +32,7 @@ const ContentViewDrawer = ({ open, onClose, contentId }) => {
     <Drawer 
       title={
         <Space>
-          <div style={{ backgroundColor: '#F0FDF4', padding: '6px 8px', borderRadius: '8px', color: '#10B981' }}>
+          <div style={{ backgroundColor: '#F4EFFA', padding: '6px 8px', borderRadius: '8px', color: '#7652B5' }}>
             <EyeOutlined />
           </div>
           <span style={{ fontSize: '18px', fontWeight: 600, color: '#1E293B' }}>
@@ -40,10 +40,10 @@ const ContentViewDrawer = ({ open, onClose, contentId }) => {
           </span>
         </Space>
       }
-      width={800} 
+      size={800}
       onClose={onClose} 
       open={open}
-      destroyOnClose
+      destroyOnHidden
     >
       <style>
       {`

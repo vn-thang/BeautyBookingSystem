@@ -1,4 +1,5 @@
-﻿using BeautyBookingSystem.Application.Interfaces;
+﻿using BeautyBookingSystem.Application.DTOs.Notification;
+using BeautyBookingSystem.Application.Interfaces;
 using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
@@ -18,12 +19,15 @@ namespace BeautyBookingSystem.Infrastructure.Services
             _logger = logger;
         }
 
-        public async Task SendPushNotificationAsync(string fcmToken, string title, string body)
+        public async Task<PushNotificationResult> SendPushNotificationAsync(
+            string fcmToken,
+            string title,
+            string body)
         {
             if (string.IsNullOrWhiteSpace(fcmToken))
             {
                 _logger.LogWarning("Không thể gửi thông báo vì FcmToken bị rỗng.");
-                return;
+                return new PushNotificationResult(false, null, "Missing FCM token.");
             }
 
             try
@@ -39,11 +43,16 @@ namespace BeautyBookingSystem.Infrastructure.Services
                 };
                 string response = await FirebaseMessaging.DefaultInstance.SendAsync(message);
 
-                _logger.LogInformation($"[THÀNH CÔNG] Đã gửi thông báo tới {fcmToken}. Firebase Response: {response}");
+                _logger.LogInformation("Firebase push notification sent. Provider message id: {MessageId}", response);
+                return new PushNotificationResult(true, response, null);
             }
             catch (Exception ex)
             {
-                _logger.LogError($"[THẤT BẠI] Lỗi khi gửi Firebase Push Notification: {ex.Message}");
+                _logger.LogError(ex, "Firebase push notification delivery failed.");
+                var error = ex is FirebaseMessagingException firebaseException
+                    ? $"Firebase error: {firebaseException.ErrorCode}."
+                    : "Firebase push delivery failed.";
+                return new PushNotificationResult(false, null, error);
             }
         }
     }

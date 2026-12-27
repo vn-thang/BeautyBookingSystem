@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../../core/screens/custom_webview_screen.dart';
+import '../../../../core/config/app_config.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/app_decorations.dart';
 import '../../../../core/theme/app_text_styles.dart';
@@ -143,7 +144,7 @@ class SettingsPage extends StatelessWidget {
       MaterialPageRoute(
         builder: (context) => const CustomWebViewScreen(
           title: 'Điều khoản và Chính sách',
-          url: 'http://localhost:5173/chinh-sach-chung',
+          url: AppConfig.policyUrl,
         ),
       ),
     );

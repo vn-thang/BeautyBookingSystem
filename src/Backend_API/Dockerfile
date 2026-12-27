@@ -1,6 +1,3 @@
-# =========================
-# 1. Build
-# =========================
 FROM mcr.microsoft.com/dotnet/sdk:9.0 AS build
 
 WORKDIR /src
@@ -10,6 +7,7 @@ COPY ["BeautyBookingSystem.API/BeautyBookingSystem.API.csproj", "BeautyBookingSy
 COPY ["BeautyBookingSystem.Application/BeautyBookingSystem.Application.csproj", "BeautyBookingSystem.Application/"]
 COPY ["BeautyBookingSystem.Domain/BeautyBookingSystem.Domain.csproj", "BeautyBookingSystem.Domain/"]
 COPY ["BeautyBookingSystem.Infrastructure/BeautyBookingSystem.Infrastructure.csproj", "BeautyBookingSystem.Infrastructure/"]
+COPY ["BeautyBookingSystem.PostgreSqlMigrations/BeautyBookingSystem.PostgreSqlMigrations.csproj", "BeautyBookingSystem.PostgreSqlMigrations/"]
 
 # Restore
 RUN dotnet restore "BeautyBookingSystem.API/BeautyBookingSystem.API.csproj"
@@ -25,10 +23,6 @@ RUN dotnet publish "BeautyBookingSystem.API.csproj" \
     -o /app/publish \
     /p:UseAppHost=false
 
-
-# =========================
-# 2. Runtime
-# =========================
 FROM mcr.microsoft.com/dotnet/aspnet:9.0 AS final
 
 WORKDIR /app

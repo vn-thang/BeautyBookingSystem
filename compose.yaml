@@ -1,0 +1,38 @@
+services:
+  postgres:
+    image: postgres:17
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
+    environment:
+      POSTGRES_DB: beautybooking
+      POSTGRES_USER: beautybooking
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U beautybooking -d beautybooking"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - postgres_data_v17:/var/lib/postgresql/data
+
+  api:
+    build:
+      context: ./src/Backend_API
+      dockerfile: Dockerfile
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      DatabaseProvider: PostgreSQL
+      ConnectionStrings__DefaultConnection: Host=postgres;Port=5432;Database=beautybooking;Username=beautybooking;Password=${POSTGRES_PASSWORD}
+      Jwt__Key: ${JWT_KEY:?Set JWT_KEY in .env}
+      Jwt__Issuer: beauty-booking-api
+      Jwt__Audience: beauty-booking-clients
+      Cors__AllowedOrigins__0: ${WEB_ORIGIN:-http://localhost:5173}
+    ports:
+      - "${API_PORT:-5294}:5294"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  postgres_data_v17:

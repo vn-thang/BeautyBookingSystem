@@ -13,12 +13,17 @@ namespace BeautyBookingSystem.API.Controllers
     {
         private readonly IStoreBookingService _storeBookingService;
         private readonly IBookingService _bookingService;
+        private readonly ICurrentUserService _currentUserService;
 
 
-        public StoreBookingsController(IStoreBookingService storeBookingService, IBookingService bookingService)
+        public StoreBookingsController(
+            IStoreBookingService storeBookingService,
+            IBookingService bookingService,
+            ICurrentUserService currentUserService)
         {
             _storeBookingService = storeBookingService;
             _bookingService = bookingService;
+            _currentUserService = currentUserService;
         }
 
         [HttpGet]
@@ -26,6 +31,19 @@ namespace BeautyBookingSystem.API.Controllers
         {
             var result = await _storeBookingService.GetBookingsAsync(status, staffId, startDate, endDate);
             return Ok(result);
+        }
+
+        [HttpGet("calendar")]
+        public async Task<IActionResult> GetCalendarBookings(
+            [FromQuery] DateTime fromDate,
+            [FromQuery] DateTime toDate,
+            [FromQuery] int? staffId = null)
+        {
+            var result = await _storeBookingService.GetCalendarBookingsAsync(
+                fromDate,
+                toDate,
+                staffId);
+            return Ok(new { success = true, data = result });
         }
 
         [HttpGet("{id}")]
@@ -62,7 +80,7 @@ namespace BeautyBookingSystem.API.Controllers
         [HttpPut("{id}/no-show")]
     public async Task<IActionResult> MarkNoShow(int id)
     {
-        var storeId = int.Parse(User.FindFirst("StoreId")?.Value ?? "0");
+        var storeId = await _currentUserService.GetCurrentStoreIdAsync();
         var result = await _bookingService.MarkAsNoShowAsync(storeId, id);
         return Ok(new { success = true, message = "Đã xác nhận khách không đến." });
     }

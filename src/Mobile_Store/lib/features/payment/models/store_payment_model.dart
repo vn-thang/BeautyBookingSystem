@@ -8,6 +8,10 @@ class StorePaymentModel {
   final String status;
   final String? transactionId;
   final DateTime? paidAt;
+  final DateTime? refundedAt;
+  final String? refundReason;
+  final String? refundResponseCode;
+  final String? refundResponseMessage;
   final String bookingStatus;
 
   StorePaymentModel({
@@ -20,6 +24,10 @@ class StorePaymentModel {
     required this.status,
     this.transactionId,
     this.paidAt,
+    this.refundedAt,
+    this.refundReason,
+    this.refundResponseCode,
+    this.refundResponseMessage,
     required this.bookingStatus,
   });
 
@@ -34,6 +42,12 @@ class StorePaymentModel {
       status: json['status'] ?? 'Pending',
       transactionId: json['transactionId'],
       paidAt: json['paidAt'] != null ? DateTime.tryParse(json['paidAt']) : null,
+      refundedAt: json['refundedAt'] != null
+          ? DateTime.tryParse(json['refundedAt'])
+          : null,
+      refundReason: json['refundReason'],
+      refundResponseCode: json['refundResponseCode'],
+      refundResponseMessage: json['refundResponseMessage'],
       bookingStatus: json['bookingStatus']?.toString() ?? '',
     );
   }

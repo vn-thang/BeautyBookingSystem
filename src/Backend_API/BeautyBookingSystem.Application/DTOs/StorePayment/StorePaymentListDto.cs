@@ -18,6 +18,10 @@ namespace BeautyBookingSystem.Application.DTOs.StorePayment
         public string Status { get; set; } = string.Empty;
         public string? TransactionId { get; set; }
         public DateTime? PaidAt { get; set; }
+        public DateTime? RefundedAt { get; set; }
+        public string? RefundReason { get; set; }
+        public string? RefundResponseCode { get; set; }
+        public string? RefundResponseMessage { get; set; }
         public string BookingStatus { get; set; } = string.Empty;
     }
 }

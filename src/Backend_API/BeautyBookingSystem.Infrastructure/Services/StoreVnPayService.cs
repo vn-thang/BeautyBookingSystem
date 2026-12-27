@@ -82,12 +82,18 @@ namespace BeautyBookingSystem.Infrastructure.Services
             var vnp_orderId = pay.GetResponseData("vnp_TxnRef");
             var vnp_TransactionId = pay.GetResponseData("vnp_TransactionNo");
             var vnp_ResponseCode = pay.GetResponseData("vnp_ResponseCode");
+            var vnp_TransactionStatus = pay.GetResponseData("vnp_TransactionStatus");
             var vnp_OrderInfo = pay.GetResponseData("vnp_OrderInfo");
             
             var vnp_SecureHash = collections.FirstOrDefault(p => p.Key == "vnp_SecureHash").Value.ToString() ?? string.Empty;
             
-            var vnp_Amount_String = collections.FirstOrDefault(p => p.Key == "vnp_Amount").Value.ToString() ?? "0";
-            decimal amount = Convert.ToDecimal(vnp_Amount_String) / 100m;
+            var vnp_Amount_String = pay.GetResponseData("vnp_Amount");
+            if (!long.TryParse(vnp_Amount_String, out var amountInMinorUnits))
+            {
+                return new VnPayResponseDto { Success = false };
+            }
+
+            decimal amount = amountInMinorUnits / 100m;
 
             string hashSecret = _configuration["Vnpay:HashSecret"] ?? string.Empty;
             bool checkSignature = pay.ValidateSignature(vnp_SecureHash, hashSecret);
@@ -99,12 +105,13 @@ namespace BeautyBookingSystem.Infrastructure.Services
 
             return new VnPayResponseDto
             {
-                Success = vnp_ResponseCode == "00",
+                Success = vnp_ResponseCode == "00" && vnp_TransactionStatus == "00",
                 PaymentMethod = "VnPay",
                 OrderDescription = vnp_OrderInfo,
                 OrderId = vnp_orderId,
                 TransactionId = vnp_TransactionId,
                 VnPayResponseCode = vnp_ResponseCode,
+                TransactionStatus = vnp_TransactionStatus,
                 Amount = amount 
             };
         }

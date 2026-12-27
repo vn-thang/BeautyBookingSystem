@@ -11,6 +11,7 @@ namespace BeautyBookingSystem.Application.DTOs.StoreWallet
         public string PaymentMethod { get; set; } = string.Empty;
 
         public string VnPayResponseCode { get; set; } = string.Empty;
+        public string TransactionStatus { get; set; } = string.Empty;
         public decimal Amount { get; set; }
 
     }

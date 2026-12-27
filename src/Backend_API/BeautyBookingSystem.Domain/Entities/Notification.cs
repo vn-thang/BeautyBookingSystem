@@ -17,5 +17,11 @@ namespace BeautyBookingSystem.Domain.Entities
         public string Message { get; set; } = string.Empty;
         public NotificationType Type { get; set; }
         public bool IsRead { get; set; }
+        public NotificationPushStatus PushStatus { get; set; } =
+            NotificationPushStatus.NotApplicable;
+        public int PushAttemptCount { get; set; }
+        public string? PushLastError { get; set; }
+        public DateTime? PushLastAttemptAt { get; set; }
+        public DateTime? PushSentAt { get; set; }
     }
 }

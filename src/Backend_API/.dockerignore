@@ -1,0 +1,12 @@
+**/bin/
+**/obj/
+**/appsettings.json
+**/appsettings.*.json
+!**/appsettings.example.json
+**/firebase-key.json
+**/google-services.json
+**/GoogleService-Info.plist
+.env
+.env.*
+!.env.example
+.git/

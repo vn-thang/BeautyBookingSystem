@@ -1,13 +1,16 @@
 import React from 'react';
+import { Empty } from 'antd';
 import { PieChart, Pie, Cell, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 import { PieChartOutlined } from '@ant-design/icons';
 import SectionCard from '../../../components/SectionCard';
 
 const COLORS = {
-    Completed: '#10b981',
-    Pending: '#f59e0b',   
-    Cancelled: '#ef4444', 
-    Confirmed: '#3b82f6'  
+    Completed: '#168A68',
+    Pending: '#C17A2C',
+    DepositPaid: '#7652B5',
+    Cancelled: '#D84A5B',
+    Confirmed: '#3977C5',
+    NoShow: '#73717C',
 };
 
 const STATUS_VI = {
@@ -15,7 +18,8 @@ const STATUS_VI = {
     Pending: 'Chờ duyệt',
     Cancelled: 'Đã hủy',
     Confirmed: 'Đã xác nhận',
-     DepositPaid: 'Đã cọc'
+    DepositPaid: 'Đã đặt cọc',
+    NoShow: 'Không đến',
 };
 
 const renderCustomizedLabel = ({ x, y, cx, percent }) => {
@@ -36,11 +40,11 @@ const renderCustomizedLabel = ({ x, y, cx, percent }) => {
 const renderCustomLegend = (props) => {
     const { payload } = props;
     return (
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px 32px', width: 'max-content', margin: '16px auto 0' }}>
-            {payload.map((entry, index) => (
-                <div key={`item-${index}`} style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <div style={{ width: 10, height: 10, borderRadius: '50%', backgroundColor: entry.color }}></div>
-                    <span style={{ color: '#475569', fontSize: '13px', fontWeight: 500 }}>
+        <div className="dashboard-chart-legend">
+            {payload?.map((entry, index) => (
+                <div className="dashboard-chart-legend-item" key={`item-${index}`}>
+                    <span className="dashboard-chart-legend-dot" style={{ backgroundColor: entry.color }} />
+                    <span>
                         {STATUS_VI[entry.value] || entry.value}
                     </span>
                 </div>
@@ -53,11 +57,17 @@ const StatusPieChart = ({ data }) => {
     const chartData = data || [];
 
     return (
-        <SectionCard 
-            title="Tỉ lệ Trạng thái Lịch hẹn" 
+        <SectionCard
+            title="Trạng thái lịch hẹn"
             icon={<PieChartOutlined style={{ color: '#06b6d4' }} />}
-            style={{ marginBottom: 0, height: '100%' }}
+            style={{ marginBottom: 16, height: '100%' }}
         >
+            {chartData.length === 0 ? (
+                <Empty
+                    className="dashboard-empty-chart"
+                    description="Chưa có lịch hẹn trong khoảng thời gian này"
+                />
+            ) : (
             <ResponsiveContainer width="100%" height={300}>
                 <PieChart margin={{ top: 20, right: 40, bottom: 20, left: 40 }}>
                     <Pie
@@ -85,6 +95,7 @@ const StatusPieChart = ({ data }) => {
                     <Legend content={renderCustomLegend} verticalAlign="bottom" />
                 </PieChart>
             </ResponsiveContainer>
+            )}
         </SectionCard>
     );
 };

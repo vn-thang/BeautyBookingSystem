@@ -1,95 +1,134 @@
 import React from 'react';
-import { Row, Col, Card, Statistic, Typography, Skeleton } from 'antd';
-import { 
-    DollarCircleFilled, CalendarFilled, 
-    UsergroupAddOutlined, WalletFilled, 
-    RightOutlined 
+import { Card, Col, Row, Skeleton, Statistic } from 'antd';
+import {
+  CalendarOutlined,
+  CheckCircleOutlined,
+  DollarCircleOutlined,
+  ShopOutlined,
+  TeamOutlined,
+  WalletOutlined,
 } from '@ant-design/icons';
-import { useNavigate } from 'react-router-dom'; 
+import { useNavigate } from 'react-router-dom';
 
-const { Text } = Typography;
+const formatNumber = (value, precision) => Number(value || 0).toLocaleString(
+  'vi-VN',
+  precision
+    ? { minimumFractionDigits: precision, maximumFractionDigits: precision }
+    : undefined,
+);
 
 const StatsCards = ({ data, loading }) => {
-    const navigate = useNavigate();
-    const statConfigs = [
-        { 
-            title: 'Tổng Giao Dịch (GMV)', 
-            value: data?.totalRevenue || 0, 
-            prefix: <DollarCircleFilled />, 
-            color: '#8c8c8c', bg: '#f5f5f5', suffix: '₫', 
-        },
-        { 
-            title: 'Hoa Hồng Thu Được', 
-            value: data?.totalCommission || 0, 
-            prefix: <WalletFilled />, 
-            color: '#1677ff', bg: '#e6f4ff', suffix: '₫', 
-            path: '/transactions'
-        },
-        { 
-            title: 'Tổng Lịch Hẹn', 
-            value: data?.totalBookings || 0, 
-            prefix: <CalendarFilled />, 
-            color: '#52c41a', bg: '#f6ffed',
-            path: '/bookings' 
-        },
-        { 
-            title: 'Người dùng Mới', 
-            value: data?.totalStores || 0, 
-            prefix: <UsergroupAddOutlined />, 
-            color: '#faad14', bg: '#fffbe6',
-            path: '/users'
-        }
-    ];
+  const navigate = useNavigate();
+  const bookingStatuses = data?.bookingStatusStats || [];
+  const completedBookings = bookingStatuses
+    .filter((item) => String(item.status).toLowerCase() === 'completed')
+    .reduce((sum, item) => sum + Number(item.count || 0), 0);
+  const bookingsInPeriod = bookingStatuses
+    .reduce((sum, item) => sum + Number(item.count || 0), 0);
+  const completionRate = bookingsInPeriod
+    ? (completedBookings / bookingsInPeriod) * 100
+    : 0;
 
-    return (
-        <Row gutter={[24, 24]} style={{ marginBottom: 24 }}>
-            {statConfigs.map((stat, index) => (
-                <Col xs={24} sm={12} xl={6} key={index}>
-                    <Card 
-                        hoverable 
-                        onClick={() => navigate(stat.path)}
-                        style={{ 
-                            borderRadius: '16px',
-                            border: '1px solid #f0f0f0', 
-                            boxShadow: '0 2px 8px rgba(0,0,0,0.02)', 
-                            transition: 'all 0.3s ease' 
-                        }}
-                        styles={{ body: { padding: '24px' } }}
-                    >
-                        <Skeleton loading={loading} active avatar paragraph={{ rows: 1 }}>
-                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                                
-                                <div style={{ display: 'flex', alignItems: 'center' }}>
-                                    <div style={{ 
-                                        width: 56, height: 56, borderRadius: '14px', 
-                                        background: stat.bg, color: stat.color, 
-                                        display: 'flex', justifyContent: 'center', alignItems: 'center', 
-                                        fontSize: '28px', marginRight: 16 
-                                    }}>
-                                        {stat.prefix}
-                                    </div>
-                                    <div>
-                                        <Text type="secondary" style={{ fontSize: '14px', fontWeight: 500, display: 'block', marginBottom: 4 }}>
-                                            {stat.title}
-                                        </Text>
-                                        <Statistic 
-                                            value={stat.value} 
-                                            suffix={stat.suffix}
-                                            style={{ color: '#1f1f1f', fontWeight: 700, fontSize: '24px', lineHeight: 1 }} 
-                                        />
-                                    </div>
-                                </div>
+  const stats = [
+    {
+      title: 'GMV hoàn thành',
+      value: data?.totalRevenue,
+      suffix: '₫',
+      icon: <DollarCircleOutlined />,
+      color: '#7652B5',
+      background: '#F3EDFA',
+      path: '/finance/reconciliation',
+    },
+    {
+      title: 'Hoa hồng nền tảng',
+      value: data?.totalCommission,
+      suffix: '₫',
+      icon: <WalletOutlined />,
+      color: '#168A68',
+      background: '#E8F6F0',
+      path: '/finance/transactions',
+    },
+    {
+      title: 'Lịch hẹn mới',
+      value: data?.totalBookings,
+      icon: <CalendarOutlined />,
+      color: '#3977C5',
+      background: '#EAF2FC',
+      path: '/bookings',
+    },
+    {
+      title: 'Người dùng mới',
+      value: data?.totalUsers,
+      icon: <TeamOutlined />,
+      color: '#C17A2C',
+      background: '#FBF1E5',
+      path: '/users',
+    },
+    {
+      title: 'Cửa hàng mới',
+      value: data?.totalStores,
+      icon: <ShopOutlined />,
+      color: '#C35C7B',
+      background: '#FBEAF0',
+      path: '/stores',
+    },
+    {
+      title: 'Tỷ lệ hoàn thành',
+      value: completionRate,
+      suffix: '%',
+      precision: 1,
+      icon: <CheckCircleOutlined />,
+      color: '#438A5E',
+      background: '#EBF5ED',
+      path: '/bookings',
+    },
+  ];
 
-                                <div style={{ opacity: 0.3, transition: 'opacity 0.3s' }} className="card-action-icon">
-                                    <RightOutlined style={{ fontSize: '18px', color: stat.color }} />
-                                </div>
-                            </div>
-                        </Skeleton>
-                    </Card>
-                </Col>
-            ))}
-        </Row>
-    );
+  return (
+    <Row gutter={[16, 16]} className="dashboard-stats-grid">
+      {stats.map((stat) => (
+        <Col xs={24} sm={12} xl={8} key={stat.title}>
+          <Card
+            className="dashboard-stat-card is-clickable"
+            hoverable
+            role="link"
+            tabIndex={0}
+            aria-label={`Xem ${stat.title.toLowerCase()}`}
+            onClick={() => navigate(stat.path)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                navigate(stat.path);
+              }
+            }}
+            styles={{ body: { padding: 18 } }}
+          >
+            <Skeleton loading={loading} active paragraph={{ rows: 1 }}>
+              <div className="dashboard-stat-content">
+                <span
+                  className="dashboard-stat-icon"
+                  style={{ color: stat.color, background: stat.background }}
+                  aria-hidden="true"
+                >
+                  {stat.icon}
+                </span>
+                <div className="dashboard-stat-copy">
+                  <span className="dashboard-stat-title">{stat.title}</span>
+                  <Statistic
+                    className="dashboard-stat-value"
+                    value={stat.value || 0}
+                    suffix={stat.suffix}
+                    precision={stat.precision}
+                    formatter={(value) => formatNumber(value, stat.precision)}
+                  />
+                </div>
+              </div>
+            </Skeleton>
+          </Card>
+        </Col>
+      ))}
+    </Row>
+  );
 };
 
 export default StatsCards;

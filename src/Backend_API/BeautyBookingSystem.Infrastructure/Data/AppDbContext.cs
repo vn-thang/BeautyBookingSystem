@@ -39,6 +39,7 @@ namespace BeautyBookingSystem.Infrastructure.Data
         public DbSet<SearchHistory> SearchHistories { get; set; }
         public DbSet<Review> Reviews { get; set; }
         public DbSet<Notification> Notifications { get; set; }
+        public DbSet<AdminAuditLog> AdminAuditLogs { get; set; }
         public DbSet<SystemContent> SystemContents { get; set; }
         public DbSet<ChatSession> ChatSessions { get; set; }
         public DbSet<ChatMessage> ChatMessages { get; set; }
@@ -91,6 +92,7 @@ namespace BeautyBookingSystem.Infrastructure.Data
             {
                 entity.HasIndex(e => e.Key).IsUnique();
 
+                var seedCreatedAt = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
                 entity.HasData(
                     new SystemConfig
                     {
@@ -99,7 +101,8 @@ namespace BeautyBookingSystem.Infrastructure.Data
                         Value = "10",
                         Type = "number",
                         Group = "Finance",
-                        Description = "Tỷ lệ hoa hồng mặc định (%)"
+                        Description = "Tỷ lệ hoa hồng mặc định (%)",
+                        CreatedAt = seedCreatedAt
                     },
                     new SystemConfig
                     {
@@ -108,7 +111,8 @@ namespace BeautyBookingSystem.Infrastructure.Data
                         Value = "50000",
                         Type = "number",
                         Group = "Finance",
-                        Description = "Phí duy trì mặc định hàng tháng (VNĐ)"
+                        Description = "Phí duy trì mặc định hàng tháng (VNĐ)",
+                        CreatedAt = seedCreatedAt
                     },
                     new SystemConfig
                     {
@@ -117,7 +121,8 @@ namespace BeautyBookingSystem.Infrastructure.Data
                         Value = "15",
                         Type = "number",
                         Group = "Finance",
-                        Description = "Tỷ lệ phí Admin thu trên tiền cọc khi khách bùng lịch (%)"
+                        Description = "Tỷ lệ phí Admin thu trên tiền cọc khi khách bùng lịch (%)",
+                        CreatedAt = seedCreatedAt
                     },
                     new SystemConfig
                     {
@@ -126,7 +131,8 @@ namespace BeautyBookingSystem.Infrastructure.Data
                         Value = "30",
                         Type = "number",
                         Group = "General",
-                        Description = "Số ngày dùng thử miễn phí cho Cửa hàng mới duyệt"
+                        Description = "Số ngày dùng thử miễn phí cho Cửa hàng mới duyệt",
+                        CreatedAt = seedCreatedAt
                     },
                     new SystemConfig
                     {
@@ -135,7 +141,8 @@ namespace BeautyBookingSystem.Infrastructure.Data
                         Value = "false",
                         Type = "boolean",
                         Group = "General",
-                        Description = "Bật/tắt chế độ bảo trì toàn hệ thống"
+                        Description = "Bật/tắt chế độ bảo trì toàn hệ thống",
+                        CreatedAt = seedCreatedAt
                     },
                     new SystemConfig
                     {
@@ -144,7 +151,8 @@ namespace BeautyBookingSystem.Infrastructure.Data
                         Value = "1900 1234",
                         Type = "string",
                         Group = "General",
-                        Description = "Số điện thoại tổng đài hỗ trợ"
+                        Description = "Số điện thoại tổng đài hỗ trợ",
+                        CreatedAt = seedCreatedAt
                     },
                     new SystemConfig
                     {
@@ -153,7 +161,8 @@ namespace BeautyBookingSystem.Infrastructure.Data
                         Value = "support@beautybooking.com",
                         Type = "string",
                         Group = "General",
-                        Description = "Email hỗ trợ khách hàng"
+                        Description = "Email hỗ trợ khách hàng",
+                        CreatedAt = seedCreatedAt
                     },
                     new SystemConfig
                     {
@@ -162,7 +171,8 @@ namespace BeautyBookingSystem.Infrastructure.Data
                         Value = "1",
                         Type = "number",
                         Group = "Booking",
-                        Description = "Khách hàng phải đặt trước tối thiểu bao nhiêu giờ"
+                        Description = "Khách hàng phải đặt trước tối thiểu bao nhiêu giờ",
+                        CreatedAt = seedCreatedAt
                     },
                     new SystemConfig
                     {
@@ -171,7 +181,8 @@ namespace BeautyBookingSystem.Infrastructure.Data
                         Value = "2",
                         Type = "number",
                         Group = "Booking",
-                        Description = "Số giờ tối thiểu để hủy lịch mà không bị phạt (mất cọc)"
+                        Description = "Số giờ tối thiểu để hủy lịch mà không bị phạt (mất cọc)",
+                        CreatedAt = seedCreatedAt
                     },
                     new SystemConfig
                     {
@@ -180,7 +191,8 @@ namespace BeautyBookingSystem.Infrastructure.Data
                         Value = "15",
                         Type = "number",
                         Group = "Booking",
-                        Description = "Thời gian giữ chỗ (phút) cho phép khách hàng đến trễ"
+                        Description = "Thời gian giữ chỗ (phút) cho phép khách hàng đến trễ",
+                        CreatedAt = seedCreatedAt
                     },
                     new SystemConfig
                     {
@@ -189,7 +201,8 @@ namespace BeautyBookingSystem.Infrastructure.Data
                         Value = "5",
                         Type = "number",
                         Group = "Behavior",
-                        Description = "Số lần tối đa khách hàng được phép hủy lịch trong 1 ngày"
+                        Description = "Số lần tối đa khách hàng được phép hủy lịch trong 1 ngày",
+                        CreatedAt = seedCreatedAt
                     },
                     new SystemConfig
                     {
@@ -198,7 +211,8 @@ namespace BeautyBookingSystem.Infrastructure.Data
                         Value = "5",
                         Type = "number",
                         Group = "Behavior",
-                        Description = "Số lần 'Boom hàng' (No-show) tối đa trước khi bị khóa"
+                        Description = "Số lần 'Boom hàng' (No-show) tối đa trước khi bị khóa",
+                        CreatedAt = seedCreatedAt
                     },
                     new SystemConfig
                     {
@@ -207,7 +221,8 @@ namespace BeautyBookingSystem.Infrastructure.Data
                         Value = "true",
                         Type = "boolean",
                         Group = "Behavior",
-                        Description = "Tự động khóa tài khoản khách hàng nếu vượt giới hạn Boom hàng"
+                        Description = "Tự động khóa tài khoản khách hàng nếu vượt giới hạn Boom hàng",
+                        CreatedAt = seedCreatedAt
                     },
                     new SystemConfig
                     {
@@ -216,10 +231,24 @@ namespace BeautyBookingSystem.Infrastructure.Data
                         Value = "2",
                         Type = "number",
                         Group = "Booking",
-                        Description = "Số giờ tối thiểu để khách hàng được phép dời lịch (Reschedule)"
+                        Description = "Số giờ tối thiểu để khách hàng được phép dời lịch (Reschedule)",
+                        CreatedAt = seedCreatedAt
                     }
                 );
             });
+
+            modelBuilder.Entity<Notification>()
+                .HasIndex(notification => new
+                {
+                    notification.PushStatus,
+                    notification.CreatedAt
+                });
+
+            modelBuilder.Entity<AdminAuditLog>()
+                .HasIndex(log => log.OccurredAt);
+
+            modelBuilder.Entity<AdminAuditLog>()
+                .HasIndex(log => new { log.ActorUserId, log.OccurredAt });
 
             var decimalProperties = modelBuilder.Model
                 .GetEntityTypes()

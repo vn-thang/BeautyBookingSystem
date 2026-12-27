@@ -5,33 +5,44 @@ using Microsoft.Extensions.Configuration;
 
 public class CloudinaryService : ICloudinaryService
 {
-    private readonly Cloudinary _cloudinary;
+    private readonly string? _cloudName;
+    private readonly string? _apiKey;
+    private readonly string? _apiSecret;
 
     public CloudinaryService(IConfiguration config)
     {
-        var account = new Account(
-            config["Cloudinary:CloudName"], 
-            config["Cloudinary:ApiKey"],
-            config["Cloudinary:ApiSecret"]
-        );
-
-        _cloudinary = new Cloudinary(account);
+        _cloudName = config["Cloudinary:CloudName"];
+        _apiKey = config["Cloudinary:ApiKey"];
+        _apiSecret = config["Cloudinary:ApiSecret"];
     }
 
-   public async Task<string> UploadImageAsync(Stream fileStream, string fileName, string folderName = "general")
-{
-    var uploadParams = new ImageUploadParams
+    public async Task<string> UploadImageAsync(
+        Stream fileStream,
+        string fileName,
+        string folderName = "general")
     {
-        File = new FileDescription(fileName, fileStream),
-        Folder = $"{folderName}" 
-    };
+        if (string.IsNullOrWhiteSpace(_cloudName) ||
+            string.IsNullOrWhiteSpace(_apiKey) ||
+            string.IsNullOrWhiteSpace(_apiSecret))
+        {
+            throw new InvalidOperationException(
+                "Chưa cấu hình Cloudinary. Cần cấu hình CloudName, ApiKey và ApiSecret để tải ảnh lên.");
+        }
 
-    var result = await _cloudinary.UploadAsync(uploadParams);
+        var cloudinary = new Cloudinary(new Account(_cloudName, _apiKey, _apiSecret));
+        var uploadParams = new ImageUploadParams
+        {
+            File = new FileDescription(fileName, fileStream),
+            Folder = folderName
+        };
 
-    if (result.StatusCode == System.Net.HttpStatusCode.OK)
-    {
-        return result.SecureUrl.ToString();
-    }
-    throw new Exception($"Upload image failed: {result.Error?.Message}");
+        var result = await cloudinary.UploadAsync(uploadParams);
+        if (result.StatusCode == System.Net.HttpStatusCode.OK)
+        {
+            return result.SecureUrl.ToString();
+        }
+
+        throw new InvalidOperationException(
+            $"Upload image failed: {result.Error?.Message}");
     }
 }

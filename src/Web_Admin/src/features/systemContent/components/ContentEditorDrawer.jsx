@@ -28,7 +28,7 @@ const ContentEditorDrawer = ({ open, onClose, contentId, onSuccess }) => {
               isActive: data.isActive,
               content: data.content,
             });
-          } catch (error) {
+          } catch {
             message.error('Lỗi tải dữ liệu!');
             onClose();
           } finally {
@@ -41,7 +41,7 @@ const ContentEditorDrawer = ({ open, onClose, contentId, onSuccess }) => {
         form.setFieldsValue({ isActive: true });
       }
     }
-  }, [open, contentId, form]);
+  }, [open, contentId, form, onClose]);
 
   const onSave = async () => {
     try {
@@ -67,7 +67,7 @@ const ContentEditorDrawer = ({ open, onClose, contentId, onSuccess }) => {
     <Drawer
       title={
         <Space>
-          <div style={{ backgroundColor: '#F5F3FF', padding: '6px 8px', borderRadius: '8px', color: '#4318FF' }}>
+          <div style={{ backgroundColor: '#F4EFFA', padding: '6px 8px', borderRadius: '8px', color: '#7652B5' }}>
             <FileTextOutlined />
           </div>
           <span style={{ fontSize: '18px', fontWeight: 600, color: '#1E293B' }}>
@@ -75,10 +75,10 @@ const ContentEditorDrawer = ({ open, onClose, contentId, onSuccess }) => {
           </span>
         </Space>
       }
-      width={900}
+      size={900}
       onClose={onClose}
       open={open}
-      destroyOnClose
+      destroyOnHidden
       extra={
         <Space>
           <Button onClick={onClose}>Hủy bỏ</Button>
@@ -87,7 +87,6 @@ const ContentEditorDrawer = ({ open, onClose, contentId, onSuccess }) => {
             icon={isCreating ? <SendOutlined /> : <SaveOutlined />} 
             onClick={onSave} 
             loading={saving}
-            style={{ backgroundColor: '#4318FF' }}
           >
             {isCreating ? "Đăng bài" : "Lưu thay đổi"}
           </Button>

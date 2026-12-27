@@ -16,6 +16,10 @@ import PublicPolicyPage from '@/features/systemContent/pages/PublicPolicyPage';
 import AllPoliciesPage from '@/features/systemContent/pages/AllPoliciesPage';
 import WalletHistoryPage from '@/features/wallet/pages/WalletHistoryPage';
 import WithdrawalPage from '@/features/wallet/pages/WithdrawalPage';
+import PaymentReconciliationPage from '@/features/operations/pages/PaymentReconciliationPage';
+import MonthlyBillingPage from '@/features/operations/pages/MonthlyBillingPage';
+import NotificationDeliveryPage from '@/features/operations/pages/NotificationDeliveryPage';
+import AuditLogSearchPage from '@/features/operations/pages/AuditLogSearchPage';
 
 const ProtectedRoute = ({ children }) => {
   const { isAuthenticated } = useAuth(); 
@@ -51,6 +55,10 @@ const AppRoutes = () => {
         <Route path="bookings" element={<BookingPage />} />
         <Route path="finance/transactions" element={<WalletHistoryPage />} />
          <Route path="finance/withdrawals" element={<WithdrawalPage />} />
+         <Route path="finance/reconciliation" element={<PaymentReconciliationPage />} />
+         <Route path="finance/monthly-billing" element={<MonthlyBillingPage />} />
+         <Route path="operations/notification-delivery" element={<NotificationDeliveryPage />} />
+         <Route path="operations/audit-logs" element={<AuditLogSearchPage />} />
 
         <Route path="settings/contents" element={<SystemContentPage />} />
         <Route path="settings/configs" element={<SystemConfigPage />} />

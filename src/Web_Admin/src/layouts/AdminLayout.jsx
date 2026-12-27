@@ -1,328 +1,216 @@
-import React, { useState } from 'react';
-import { Layout, Menu, message, Dropdown, Avatar, Button } from 'antd'; 
-import { 
-  UserOutlined, 
-  KeyOutlined, 
-  MenuFoldOutlined, 
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Avatar,
+  Button,
+  Drawer,
+  Dropdown,
+  Grid,
+  Layout,
+  Menu,
+  message,
+} from 'antd';
+import {
+  KeyOutlined,
+  LogoutOutlined,
+  MenuFoldOutlined,
+  MenuOutlined,
   MenuUnfoldOutlined,
-  LogoutOutlined
-} from '@ant-design/icons'; 
-import { Outlet, useNavigate, useLocation } from 'react-router-dom';
+  UserOutlined,
+} from '@ant-design/icons';
+import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 
-import { useAuth } from '@/features/auth/components/AuthContext';
 import { authApi } from '@/features/auth/api/authApi';
-import { adminMenuItems } from '@/config/menu.config';
 import ChangePasswordModal from '@/features/auth/components/ChangePasswordModal';
+import { useAuth } from '@/features/auth/components/AuthContext';
+import { adminMenuItems } from '@/config/menu.config';
 
-const { Header, Content, Footer, Sider } = Layout;
+const { Content, Footer, Header, Sider } = Layout;
+
+const getMenuTitle = (items, pathname) => {
+  for (const item of items) {
+    if (item.key === pathname) return item.label;
+    if (item.children) {
+      const child = item.children.find((entry) => entry.key === pathname);
+      if (child) return child.label;
+    }
+  }
+
+  if (pathname.startsWith('/stores/')) return 'Chi tiết cửa hàng';
+  if (pathname.startsWith('/users/')) return 'Chi tiết người dùng';
+  return 'Tổng quan';
+};
 
 const AdminLayout = () => {
   const [collapsed, setCollapsed] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
-  const { logout, user } = useAuth(); 
+  const screens = Grid.useBreakpoint();
+  const isMobile = !screens.lg;
+  const { logout, user } = useAuth();
 
-  const [isPwdModalOpen, setIsPwdModalOpen] = useState(false);
+  useEffect(() => {
+    setCollapsed(isMobile);
+    setMobileMenuOpen(false);
+  }, [isMobile]);
 
-  const handleMenuClick = async ({ key }) => {
-    navigate(key); 
+  const pageTitle = useMemo(
+    () => getMenuTitle(adminMenuItems, location.pathname),
+    [location.pathname],
+  );
+
+  const handleMenuClick = ({ key }) => {
+    navigate(key);
+    setMobileMenuOpen(false);
   };
 
   const handleUserMenuClick = async ({ key }) => {
     if (key === 'change_pwd') {
-      setIsPwdModalOpen(true);
+      setIsPasswordModalOpen(true);
+      return;
     }
+
     if (key === 'logout') {
       try {
-        await authApi.logout(); 
+        await authApi.logout();
         message.success('Đã đăng xuất thành công!');
       } catch (error) {
         console.error('Lỗi đăng xuất:', error);
       } finally {
-        logout(); 
+        logout();
       }
     }
   };
 
-  const userDropdownItems = [
-    { type: 'divider', style: { margin: 0, borderColor: 'rgba(255,255,255,0.1)' } }, 
-    { 
-      key: 'change_pwd', 
-      icon: <KeyOutlined style={{ fontSize: '14px' }} className="menu-item-icon" />, 
-      label: <span style={{ fontWeight: 600, fontSize: '14px' }}>Đổi mật khẩu</span>,
-      className: 'dark-hover-menu-item'
-    },
-    { 
-      key: 'logout', 
-      icon: <LogoutOutlined style={{ fontSize: '14px' }} className="menu-item-icon" />, 
-      label: <span style={{ fontWeight: 600, fontSize: '14px' }}>Đăng xuất</span>, 
-      className: 'dark-hover-menu-item dark-hover-danger'
-    }
-  ];
-
-  const menuProps = {
-    items: userDropdownItems,
+  const userMenu = {
+    className: 'admin-account-menu',
+    items: [
+      {
+        key: 'change_pwd',
+        icon: <KeyOutlined />,
+        label: 'Đổi mật khẩu',
+      },
+      {
+        key: 'logout',
+        danger: true,
+        icon: <LogoutOutlined />,
+        label: 'Đăng xuất',
+      },
+    ],
     onClick: handleUserMenuClick,
-    style: { 
-      width: 235, 
-      padding: '8px', 
-      backgroundColor: '#1E293B', 
-      borderRadius: '16px',
-      border: '1px solid rgba(255,255,255,0.1)', 
-      boxShadow: '0 10px 30px rgba(0,0,0,0.5)' 
-    } 
   };
 
-  return (
-    <Layout style={{ minHeight: '100vh', background: '#F4F7FE' }}>
-      
-      <style>{`
-        /* ĐỒNG BỘ FONT 14PX VÀ MÀU TRẮNG HỒNG NHẠT CHO MENU */
-        .ant-menu-dark .ant-menu-item, 
-        .ant-menu-dark .ant-menu-submenu-title {
-          font-size: 14px !important;
-          color: #FDF2F8 !important; 
-        }
+  const renderSidebarContent = (isCollapsed = false) => (
+    <>
+      <div className={`admin-brand${isCollapsed ? ' is-collapsed' : ''}`}>
+        {isCollapsed ? (
+          <span className="admin-brand-mark">BB</span>
+        ) : (
+          <span><span className="admin-brand-mark">BEAUTY</span> BOOKING</span>
+        )}
+      </div>
 
-        .ant-menu-dark .ant-menu-item-selected {
-          color: #ffffff !important;
-        }
-
-        /* Ẩn background trắng mặc định của item disable (vùng info) */
-        .ant-dropdown-menu-item-disabled {
-          background-color: transparent !important;
-          cursor: default !important;
-        }
-
-        .dark-hover-menu-item {
-          padding: 12px 16px !important;
-          border-radius: 8px !important;
-          margin-top: 4px !important;
-          transition: all 0.2s ease;
-          color: #f8e5ef !important; /* Trắng hồng nhạt */
-          font-size: 14px !important;
-        }
-        
-        .dark-hover-menu-item span {
-          font-size: 14px !important;
-        }
-        
-        .dark-hover-menu-item .menu-item-icon {
-          color: #818CF8 !important; /* Icon mặc định màu xanh sáng */
-        }
-
-        /* Hover đổi mật khẩu -> Nền xanh, chữ trắng */
-        .dark-hover-menu-item:not(.dark-hover-danger):hover {
-          background-color: #4318FF !important; 
-          color: #ffffff !important;          
-        }
-        .dark-hover-menu-item:not(.dark-hover-danger):hover .menu-item-icon {
-          color: #ffffff !important;
-        }
-
-        /* Nút đăng xuất mặc định có nền hơi đỏ mờ */
-        .dark-hover-danger {
-          background-color: rgba(239, 68, 68, 0.1) !important;
-          color: #FCA5A5 !important;
-        }
-        .dark-hover-danger .menu-item-icon {
-          color: #EF4444 !important; 
-        }
-
-        /* Hover đăng xuất -> Nền đỏ rực, chữ trắng */
-        .dark-hover-danger:hover {
-          background-color: #EF4444 !important; 
-          color: #ffffff !important;          
-        }
-        .dark-hover-danger:hover .menu-item-icon {
-          color: #ffffff !important;
-        }
-      `}</style>
-
-      <Sider 
-        collapsible 
-        collapsed={collapsed} 
-        onCollapse={setCollapsed} 
-        trigger={null} 
-        theme="dark" 
-        width={280} 
-        collapsedWidth={80} 
-        style={{ 
-          boxShadow: '4px 0 24px rgba(0, 0, 0, 0.05)', 
-          zIndex: 100,
-          background: '#1E293B',
-          overflowY: 'auto', 
-          height: '100vh',  
-          position: 'fixed', 
-          left: 0,
-          top: 0,
-          bottom: 0,
-        }}
-      >  
-        <div style={{ 
-          height: '70px',
-          display: 'flex', 
-          alignItems: 'center', 
-          justifyContent: 'center', 
-          color: '#edbed8', /* Trắng hồng nhạt */
-          fontWeight: 900, 
-          fontSize: collapsed ? '20px' : '22px', /* Logo giữ size to để đẹp */
-          letterSpacing: '1px',
-          borderBottom: '1px solid rgba(255,255,255,0.06)'
-        }}>
-          {collapsed ? (
-            <span style={{ color: '#6366F1' }}>BB</span> 
-          ) : (
-            <span>
-              <span style={{ color: '#6366F1' }}>BEAUTY</span> BOOKING
+      <Dropdown menu={userMenu} trigger={['click']} placement="bottomRight">
+        <button className="admin-user-trigger" type="button" aria-label="Mở menu tài khoản">
+          <Avatar
+            src={user?.avatar}
+            icon={!user?.avatar && <UserOutlined />}
+            style={{ backgroundColor: '#7652B5', flexShrink: 0 }}
+          >
+            {user?.name?.charAt(0)?.toUpperCase()}
+          </Avatar>
+          {!isCollapsed && (
+            <span className="admin-user-details">
+              <span className="admin-user-name">{user?.name || user?.email || 'Quản trị viên'}</span>
+              <span className="admin-user-role">Quản trị hệ thống</span>
             </span>
           )}
-        </div>
+        </button>
+      </Dropdown>
 
-        <Dropdown 
-          menu={menuProps} 
-          trigger={['click']} 
-          placement={collapsed ? "rightTop" : "bottomRight"}
-        >
-          <div style={{ 
-            margin: '16px',
-            padding: collapsed ? '12px 0' : '12px 16px', 
-            display: 'flex', 
-            justifyContent: collapsed ? 'center' : 'flex-start',
-            alignItems: 'center', 
-            cursor: 'pointer',
-            background: 'rgba(255, 255, 255, 0.05)', 
-            borderRadius: '12px',
-            transition: 'all 0.3s ease',
-          }}
-          onMouseEnter={(e) => e.currentTarget.style.background = 'rgba(255, 255, 255, 0.1)'} 
-          onMouseLeave={(e) => e.currentTarget.style.background = 'rgba(255, 255, 255, 0.05)'}
-          >
-            <Avatar 
-              src={user?.avatar} 
-              icon={!user?.avatar && <UserOutlined />} 
-              style={{ 
-                backgroundColor: '#6366F1', 
-                border: '2px solid rgba(255,255,255,0.1)',
-              }} 
-              size={collapsed ? 40 : 46} 
-            >
-              {user?.name ? user.name.charAt(0).toUpperCase() : ''}
-            </Avatar>
-            
-            {!collapsed && (
-              <div style={{ marginLeft: '14px', flex: 1, overflow: 'hidden' }}>
-                <div style={{ 
-                  color: '#FDF2F8', /* Trắng hồng nhạt */
-                  fontWeight: 600, 
-                  fontSize: '14px', /* Đồng bộ font 14px */
-                  whiteSpace: 'nowrap', 
-                  textOverflow: 'ellipsis', 
-                  overflow: 'hidden' 
-                }}>
-                  {user?.name || user?.email || 'Administrator'}
-                </div>
-                <div style={{ color: '#10B981', fontSize: '13px', display: 'flex', alignItems: 'center', marginTop: '2px', fontWeight: 500 }}>
-                  <div style={{ 
-                    width: 8, height: 8, 
-                    borderRadius: '50%', 
-                    backgroundColor: '#10B981', 
-                    marginRight: 6, 
-                    boxShadow: '0 0 6px rgba(16, 185, 129, 0.4)'
-                  }}></div>
-                  Đang hoạt động
-                </div>
-              </div>
-            )}
-          </div>
-        </Dropdown>
+      <Menu
+        className="admin-menu"
+        theme="dark"
+        mode="inline"
+        items={adminMenuItems}
+        onClick={handleMenuClick}
+        selectedKeys={[location.pathname]}
+      />
+    </>
+  );
 
-        <Menu 
-          theme="dark" 
-          mode="inline" 
-          items={adminMenuItems} 
-          onClick={handleMenuClick} 
-          selectedKeys={[location.pathname]} 
-          style={{ 
-            border: 'none', 
-            background: 'transparent', 
-            padding: '0 8px',
-            marginBottom: '24px',
-            fontSize: '14px' /* Ép size 14px */
-          }} 
-        />
+  return (
+    <Layout className="admin-shell">
+      <Sider
+        className={`admin-sider${collapsed ? ' is-collapsed' : ''}${isMobile ? ' admin-sider-desktop-hidden' : ''}`}
+        collapsible
+        collapsed={collapsed}
+        onCollapse={setCollapsed}
+        trigger={null}
+        width={264}
+        collapsedWidth={76}
+      >
+        {renderSidebarContent(collapsed)}
       </Sider>
 
-      <Layout style={{ 
-        background: '#F4F7FE',
-        marginLeft: collapsed ? 80 : 280, 
-        transition: 'all 0.2s', 
-      }}>
-        
-        <Header style={{ 
-          padding: '0 24px', 
-          background: '#ffffff', 
-          display: 'flex', 
-          justifyContent: 'space-between', 
-          alignItems: 'center', 
-          height: '70px', 
-          boxShadow: '0 2px 10px rgba(0, 0, 0, 0.02)',
-          position: 'sticky',
-          top: 0,
-          zIndex: 9
-        }}>
-          <div style={{ display: 'flex', alignItems: 'center' }}>
+      <Drawer
+        className="admin-mobile-drawer"
+        placement="left"
+        size={280}
+        open={mobileMenuOpen}
+        onClose={() => setMobileMenuOpen(false)}
+        title={null}
+        styles={{
+          section: { backgroundColor: 'var(--admin-sidebar)', color: '#fff' },
+          header: { backgroundColor: 'var(--admin-sidebar)', borderBottomColor: 'rgba(255,255,255,0.08)' },
+          body: { padding: 0, backgroundColor: 'var(--admin-sidebar)' },
+          close: { color: '#fff' },
+        }}
+      >
+        {renderSidebarContent(false)}
+      </Drawer>
+
+      <Layout
+        className="admin-main"
+        style={{ marginInlineStart: isMobile ? 0 : collapsed ? 76 : 264 }}
+      >
+        <Header className="admin-topbar">
+          <div className="admin-topbar-leading">
             <Button
               type="text"
-              icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
-              onClick={() => setCollapsed(!collapsed)}
-              style={{ 
-                fontSize: '20px', 
-                width: 40, height: 40, 
-                marginLeft: '-12px',
-                color: '#2B3674' 
+              aria-label={isMobile ? 'Mở menu điều hướng' : collapsed ? 'Mở rộng menu' : 'Thu gọn menu'}
+              icon={isMobile
+                ? <MenuOutlined />
+                : collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+              onClick={() => {
+                if (isMobile) {
+                  setMobileMenuOpen(true);
+                } else {
+                  setCollapsed((value) => !value);
+                }
               }}
             />
-            <div style={{ 
-              fontWeight: 700, 
-              fontSize: '22px',
-              color: '#2B3674', 
-              marginLeft: '8px',
-              letterSpacing: '-0.5px'
-            }}>
-              Bảng Điều Khiển
-            </div>
+            <h1 className="admin-topbar-title">{pageTitle}</h1>
           </div>
+          <span className="admin-topbar-caption">BeautyBooking · Quản trị</span>
         </Header>
 
-        <Content style={{ padding: '24px 24px 0 24px', flex: 1, overflow: 'initial' }}>
-          <div style={{ 
-            background: '#ffffff', 
-            borderRadius: '20px', 
-            minHeight: 'calc(100vh - 160px)', 
-            padding: '24px', 
-            boxShadow: '0px 4px 24px rgba(112, 144, 176, 0.08)' 
-          }}>
+        <Content className="admin-content">
+          <div className="admin-page-surface">
             <Outlet />
           </div>
         </Content>
-        
-        <Footer style={{ 
-          textAlign: 'center', 
-          padding: '20px 24px', 
-          color: '#A3AED1', 
-          fontWeight: 500,
-          fontSize: '13px'
-        }}>
-          BeautyBooking Admin Dashboard ©{new Date().getFullYear()}
+
+        <Footer className="admin-footer">
+          BeautyBooking Admin © {new Date().getFullYear()}
         </Footer>
       </Layout>
 
-      <ChangePasswordModal 
-        open={isPwdModalOpen} 
-        onClose={() => setIsPwdModalOpen(false)} 
+      <ChangePasswordModal
+        open={isPasswordModalOpen}
+        onClose={() => setIsPasswordModalOpen(false)}
       />
-      
     </Layout>
   );
 };

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:mobile_store/core/screens/custom_webview_screen.dart';
+import 'package:mobile_store/core/config/app_config.dart';
 import 'package:mobile_store/features/statistics/screens/statistics_screen.dart';
 import 'package:mobile_store/features/support/screens/contact_support_screen.dart';
 import 'package:mobile_store/features/voucher/screens/marketing_menu_screen.dart';
@@ -210,7 +211,7 @@ class StoreManagementScreen extends StatelessWidget {
                           MaterialPageRoute(
                             builder: (context) => const CustomWebViewScreen(
                               title: 'Chính sách và Điều khoản',
-                              url: 'http://localhost:5173/chinh-sach-chung', 
+                              url: AppConfig.policyUrl,
                             ),
                           ),
                         );

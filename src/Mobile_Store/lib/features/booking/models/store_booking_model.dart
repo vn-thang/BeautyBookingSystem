@@ -6,6 +6,7 @@ class StoreBookingListModel {
   final double finalPrice;
   final String status;
   final DateTime createdAt;
+  final List<BookingServiceModel> appointmentDetails;
 
   StoreBookingListModel({
     required this.id,
@@ -15,9 +16,26 @@ class StoreBookingListModel {
     required this.finalPrice,
     required this.status,
     required this.createdAt,
+    this.appointmentDetails = const [],
   });
 
   factory StoreBookingListModel.fromJson(Map<String, dynamic> json) {
+    final rawAppointmentDetails =
+        json['appointmentDetails'] ??
+        json['appointments'] ??
+        json['services'] ??
+        json['bookingDetails'];
+    final appointmentDetails = rawAppointmentDetails is List
+        ? rawAppointmentDetails
+              .whereType<Map>()
+              .map(
+                (item) => BookingServiceModel.fromJson(
+                  Map<String, dynamic>.from(item),
+                ),
+              )
+              .toList()
+        : <BookingServiceModel>[];
+
     return StoreBookingListModel(
       id: json['id'] ?? 0,
       customerName: json['customerName'] ?? '',
@@ -26,6 +44,7 @@ class StoreBookingListModel {
       finalPrice: (json['finalPrice'] ?? 0).toDouble(),
       status: json['status'] ?? '',
       createdAt: DateTime.parse(json['createdAt']),
+      appointmentDetails: appointmentDetails,
     );
   }
 }
@@ -60,12 +79,11 @@ class StoreBookingDetailModel extends StoreBookingListModel {
     this.cancelledBy,
     required this.services,
     this.paymentId,
-  });
+  }) : super(appointmentDetails: services);
 
   double get totalPaid => finalPrice - remainingAmount;
 
-  double get extraPaid =>
-      (totalPaid - depositAmount).clamp(0, double.infinity);
+  double get extraPaid => (totalPaid - depositAmount).clamp(0, double.infinity);
 
   bool get hasDeposit => depositAmount > 0;
 
@@ -87,6 +105,11 @@ class StoreBookingDetailModel extends StoreBookingListModel {
       finalPrice: (json['finalPrice'] ?? 0).toDouble(),
       status: json['status'] ?? '',
       createdAt: DateTime.parse(json['createdAt']),
+      services: servicesList
+          .map(
+            (e) => BookingServiceModel.fromJson(Map<String, dynamic>.from(e)),
+          )
+          .toList(),
       customerNote: json['customerNote'],
       totalPrice: (json['totalPrice'] ?? 0).toDouble(),
       discountAmount: (json['discountAmount'] ?? 0).toDouble(),
@@ -98,9 +121,6 @@ class StoreBookingDetailModel extends StoreBookingListModel {
       cancelReason: json['cancelReason'],
       cancelledBy: json['cancelledBy'],
       paymentId: json['paymentId'],
-      services: servicesList
-          .map((e) => BookingServiceModel.fromJson(e))
-          .toList(),
     );
   }
 }
@@ -132,7 +152,7 @@ class BookingServiceModel {
     return BookingServiceModel(
       bookingDetailId: json['bookingDetailId'] ?? 0,
       serviceName: json['serviceName'] ?? '',
-      appointmentDate: DateTime.parse(json['appointmentDate']),
+      appointmentDate: _parseAppointmentDate(json['appointmentDate']),
       startTime: json['startTime'] ?? '',
       endTime: json['endTime'] ?? '',
       price: (json['price'] ?? 0).toDouble(),
@@ -140,6 +160,15 @@ class BookingServiceModel {
       staffName: json['staffName'],
       detailStatus: json['detailStatus'] ?? '',
     );
+  }
+
+  static DateTime _parseAppointmentDate(dynamic value) {
+    final dateText = value.toString();
+    if (dateText.length >= 10) {
+      final date = DateTime.tryParse(dateText.substring(0, 10));
+      if (date != null) return date;
+    }
+    return DateTime.parse(dateText);
   }
 }
 

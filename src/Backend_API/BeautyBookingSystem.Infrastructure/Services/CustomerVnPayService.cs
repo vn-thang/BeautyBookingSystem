@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using System;
+using System.Globalization;
 using System.Net.Http.Json;
 using System.Text.Json;
 
@@ -72,13 +73,20 @@ namespace BeautyBookingSystem.Infrastructure.Services
             string vnp_SecureHash = query["vnp_SecureHash"].ToString();
             string transactionId = vnpay.GetResponseData("vnp_TransactionNo"); 
             string payDate = vnpay.GetResponseData("vnp_PayDate");
+            var rawAmount = vnpay.GetResponseData("vnp_Amount");
+            var hasValidAmount = decimal.TryParse(
+                rawAmount,
+                NumberStyles.None,
+                CultureInfo.InvariantCulture,
+                out var amountInMinorUnits);
 
             bool isValidSignature = vnpay.ValidateSignature(vnp_SecureHash, _config["Vnpay:HashSecret"]!);
 
             return new VnPayCallbackResult
             {
-                IsValidSignature = isValidSignature,
+                IsValidSignature = isValidSignature && hasValidAmount,
                 OrderId = orderId,
+                Amount = hasValidAmount ? amountInMinorUnits / 100m : 0,
                 ResponseCode = vnp_ResponseCode,
                 TransactionStatus = vnp_TransactionStatus,
                 TransactionId = transactionId,

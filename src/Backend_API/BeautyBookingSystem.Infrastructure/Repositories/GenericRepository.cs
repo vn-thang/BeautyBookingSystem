@@ -26,6 +26,16 @@ namespace BeautyBookingSystem.Infrastructure.Repositories
         public async Task<IEnumerable<T>> GetAllAsync() => await dbSet.ToListAsync();
 
         public virtual async Task<T?> GetByIdAsync(int id) => await dbSet.FindAsync(id);
+        public async Task<T?> GetByIdFreshAsync(int id)
+        {
+            var entity = await dbSet.FindAsync(id);
+            if (entity == null)
+                return null;
+
+            var entry = _context.Entry(entity);
+            await entry.ReloadAsync();
+            return entry.State == EntityState.Detached ? null : entity;
+        }
 
         public async Task<IEnumerable<T>> FindAsync(Expression<Func<T, bool>> expression)
             => await dbSet.Where(expression).ToListAsync();

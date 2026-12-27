@@ -134,6 +134,9 @@ namespace BeautyBookingSystem.Application.Services
     
     pendingActions.PendingStores = await _unitOfWork.StoreRepository.GetQueryable()
         .CountAsync(s => s.ApprovalStatus == ApprovalStatus.Pending);
+
+    pendingActions.PendingBookings = await _unitOfWork.BookingRepository.GetQueryable()
+        .CountAsync(b => b.Status == BookingStatus.Pending);
         
    pendingActions.PendingPayouts = await _unitOfWork.WithdrawalRequestRepository
     .GetQueryable()

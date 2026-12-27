@@ -15,6 +15,10 @@ namespace BeautyBookingSystem.Application.Services
 {
     public class NotificationService : INotificationService
     {
+        private const int MaxAutomaticPushAttempts = 5;
+        private const int DeliveryBatchSize = 100;
+        private static readonly TimeSpan ProcessingLease = TimeSpan.FromMinutes(10);
+
         private readonly IUnitOfWork _unitOfWork;
         private readonly ICurrentUserService _currentUserService;
         private readonly IMapper _mapper;
@@ -96,6 +100,10 @@ namespace BeautyBookingSystem.Application.Services
 
         public async Task CreateAndSendNotificationAsync(int userId, string title, string message, NotificationType type)
         {
+            var user = await _unitOfWork.UserRepository.GetByIdAsync(userId);
+            if (user == null)
+                throw new NotFoundException("Không tìm thấy người nhận thông báo.");
+
             var notification = new Notification 
             {
                 UserId = userId,
@@ -103,17 +111,147 @@ namespace BeautyBookingSystem.Application.Services
                 Message = message,
                 Type = type,
                 IsRead = false,
+                PushStatus = string.IsNullOrWhiteSpace(user.FcmToken)
+                    ? NotificationPushStatus.NotApplicable
+                    : NotificationPushStatus.Pending
             };
 
             await _unitOfWork.NotificationRepository.AddAsync(notification);
             await _unitOfWork.SaveChangesAsync();
+        }
 
-            var user = await _unitOfWork.UserRepository.GetByIdAsync(userId);
-            if (user != null && !string.IsNullOrEmpty(user.FcmToken))
+        public async Task<int> ProcessPendingPushNotificationsAsync()
+        {
+            var now = DateTime.UtcNow;
+            var candidates = await _unitOfWork.NotificationRepository.GetQueryable()
+                .AsNoTracking()
+                .Where(notification =>
+                    notification.PushStatus == NotificationPushStatus.Pending ||
+                    (notification.PushStatus == NotificationPushStatus.Failed &&
+                     notification.PushAttemptCount < MaxAutomaticPushAttempts) ||
+                    (notification.PushStatus == NotificationPushStatus.Processing &&
+                     notification.PushLastAttemptAt <= now - ProcessingLease))
+                .OrderBy(notification => notification.CreatedAt)
+                .Select(notification => new
+                {
+                    notification.Id,
+                    notification.PushStatus,
+                    notification.PushAttemptCount,
+                    notification.PushLastAttemptAt
+                })
+                .Take(DeliveryBatchSize)
+                .ToListAsync();
+
+            var attempted = 0;
+            foreach (var candidate in candidates)
             {
-  
-                _ = _firebaseService.SendPushNotificationAsync(user.FcmToken, title, message);
+                if (candidate.PushStatus == NotificationPushStatus.Failed &&
+                    candidate.PushLastAttemptAt.HasValue)
+                {
+                    var retryDelay = TimeSpan.FromMinutes(
+                        Math.Min(60, Math.Pow(2, Math.Max(0, candidate.PushAttemptCount - 1))));
+                    if (candidate.PushLastAttemptAt.Value + retryDelay > now)
+                        continue;
+                }
+
+                if (await TryDeliverPushNotificationAsync(candidate.Id))
+                    attempted++;
             }
+
+            return attempted;
+        }
+
+        public async Task<bool> RetryPushNotificationAsync(int notificationId)
+        {
+            using var transaction = await _unitOfWork.BeginTransactionAsync(
+                System.Data.IsolationLevel.ReadCommitted);
+            await _unitOfWork.AcquireResourceLockAsync($"notification-push:{notificationId}");
+
+            var notification = await _unitOfWork.NotificationRepository.GetByIdAsync(notificationId);
+            if (notification == null)
+                throw new NotFoundException("Không tìm thấy thông báo.");
+            if (notification.PushStatus != NotificationPushStatus.Failed)
+                throw new InvalidOperationException(
+                    "Chỉ có thể gửi lại thông báo đang ở trạng thái thất bại.");
+
+            notification.PushStatus = NotificationPushStatus.Pending;
+            notification.PushAttemptCount = 0;
+            notification.PushLastError = null;
+            notification.PushLastAttemptAt = null;
+            notification.PushSentAt = null;
+            _unitOfWork.NotificationRepository.Update(notification);
+            await _unitOfWork.SaveChangesAsync();
+            await transaction.CommitAsync();
+
+            await TryDeliverPushNotificationAsync(notificationId);
+            return true;
+        }
+
+        private async Task<bool> TryDeliverPushNotificationAsync(int notificationId)
+        {
+            Notification notification;
+            string fcmToken;
+
+            using (var transaction = await _unitOfWork.BeginTransactionAsync(
+                       System.Data.IsolationLevel.ReadCommitted))
+            {
+                await _unitOfWork.AcquireResourceLockAsync(
+                    $"notification-push:{notificationId}");
+
+                notification = await _unitOfWork.NotificationRepository.GetByIdAsync(notificationId)
+                    ?? throw new NotFoundException("Không tìm thấy thông báo.");
+
+                var now = DateTime.UtcNow;
+                if (notification.PushStatus == NotificationPushStatus.Sent ||
+                    notification.PushStatus == NotificationPushStatus.NotApplicable ||
+                    notification.PushAttemptCount >= MaxAutomaticPushAttempts ||
+                    (notification.PushStatus == NotificationPushStatus.Processing &&
+                     notification.PushLastAttemptAt > now - ProcessingLease))
+                {
+                    await transaction.CommitAsync();
+                    return false;
+                }
+
+                var user = await _unitOfWork.UserRepository.GetByIdAsync(notification.UserId);
+                if (string.IsNullOrWhiteSpace(user?.FcmToken))
+                {
+                    notification.PushStatus = NotificationPushStatus.NotApplicable;
+                    notification.PushLastError = "Recipient has no registered device token.";
+                    _unitOfWork.NotificationRepository.Update(notification);
+                    await _unitOfWork.SaveChangesAsync();
+                    await transaction.CommitAsync();
+                    return false;
+                }
+
+                fcmToken = user.FcmToken;
+                notification.PushStatus = NotificationPushStatus.Processing;
+                notification.PushAttemptCount++;
+                notification.PushLastAttemptAt = now;
+                notification.PushLastError = null;
+                _unitOfWork.NotificationRepository.Update(notification);
+                await _unitOfWork.SaveChangesAsync();
+                await transaction.CommitAsync();
+            }
+
+            var result = await _firebaseService.SendPushNotificationAsync(
+                fcmToken,
+                notification.Title,
+                notification.Message);
+
+            var latestNotification = await _unitOfWork.NotificationRepository
+                .GetByIdFreshAsync(notificationId);
+            if (latestNotification == null)
+                throw new NotFoundException("Thông báo đã bị xóa trong lúc gửi.");
+
+            latestNotification.PushStatus = result.Success
+                ? NotificationPushStatus.Sent
+                : NotificationPushStatus.Failed;
+            latestNotification.PushSentAt = result.Success ? DateTime.UtcNow : null;
+            latestNotification.PushLastError = result.Error;
+            _unitOfWork.NotificationRepository.Update(latestNotification);
+            await _unitOfWork.SaveChangesAsync();
+
+            return result.Success;
         }
 
         public async Task SendBookingReminderAsync(int bookingId)

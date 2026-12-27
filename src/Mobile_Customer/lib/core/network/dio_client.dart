@@ -9,19 +9,23 @@ import '../../features/auth/presentation/bloc/auth_event.dart';
 import '../../injection/service_locator.dart' as di;
 
 class ApiConfig {
-  static const bool _isEmulator = false;
+  static const String _configuredBaseUrl =
+      String.fromEnvironment('API_BASE_URL');
 
   static String get baseUrl {
+    if (_configuredBaseUrl.isNotEmpty) {
+      final normalized = _configuredBaseUrl.replaceFirst(RegExp(r'/+$'), '');
+      return normalized.endsWith('/api')
+          ? '$normalized/'
+          : '$normalized/api/';
+    }
+
     if (kIsWeb) {
       return "http://localhost:5294/api/";
     }
 
     if (Platform.isAndroid) {
-      if (_isEmulator) {
-        return "http://10.0.2.2:5294/api/";
-      } else {
-        return "http://192.168.1.10:5294/api/";
-      }
+      return "http://10.0.2.2:5294/api/";
     }
 
     return "http://localhost:5294/api/";

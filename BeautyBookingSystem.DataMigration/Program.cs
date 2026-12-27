@@ -7,34 +7,30 @@ using System.Reflection;
 
 Console.WriteLine("==============================================");
 Console.WriteLine("   BEAUTY BOOKING - DATA MIGRATION");
-Console.WriteLine("   SQL Server -> Neon PostgreSQL");
+Console.WriteLine("   SQL Server -> PostgreSQL");
 Console.WriteLine("==============================================");
 Console.WriteLine();
 
-// ======================================================
-// 1. CONNECTION STRINGS
-// ======================================================
-
 var sqlServerConnection =
-    "Server=localhost;Database=BeautyBookingDb;Trusted_Connection=True;TrustServerCertificate=True;";
+    Environment.GetEnvironmentVariable("SQLSERVER_SOURCE_CONNECTION_STRING");
 
 var postgresConnection =
-    Environment.GetEnvironmentVariable("NEON_CONNECTION_STRING");
+    Environment.GetEnvironmentVariable("POSTGRES_TARGET_CONNECTION_STRING")
+    ?? Environment.GetEnvironmentVariable("NEON_CONNECTION_STRING");
 
-if (string.IsNullOrWhiteSpace(postgresConnection))
+if (string.IsNullOrWhiteSpace(sqlServerConnection) ||
+    string.IsNullOrWhiteSpace(postgresConnection))
 {
-    Console.WriteLine("ERROR: Chua co NEON_CONNECTION_STRING.");
+    Console.WriteLine("ERROR: SQLSERVER_SOURCE_CONNECTION_STRING and POSTGRES_TARGET_CONNECTION_STRING are required.");
     Console.WriteLine();
-    Console.WriteLine("Hay set bien moi truong truoc khi chay:");
+    Console.WriteLine("Set both connection strings as environment variables before running the migration utility.");
     Console.WriteLine();
-    Console.WriteLine("$env:NEON_CONNECTION_STRING=\"Host=...;Port=5432;Database=neondb;Username=...;Password=...;SSL Mode=Require\"");
+    Console.WriteLine("$env:SQLSERVER_SOURCE_CONNECTION_STRING=\"<SQL Server source connection string>\"");
+    Console.WriteLine("$env:POSTGRES_TARGET_CONNECTION_STRING=\"<PostgreSQL connection string>\"");
     Console.WriteLine();
     return;
 }
 
-// ======================================================
-// 2. CREATE DB CONTEXTS
-// ======================================================
 
 var sqlOptions = new DbContextOptionsBuilder<AppDbContext>()
     .UseSqlServer(sqlServerConnection)
@@ -48,13 +44,7 @@ await using var sourceDb = new AppDbContext(sqlOptions);
 
 await using var targetDb = new AppDbContext(postgresOptions);
 
-// Quan trọng:
-// Không tự động thay đổi CreatedAt / UpdatedAt khi migration.
 targetDb.SkipAuditTimestamps = true;
-
-// ======================================================
-// 3. TEST CONNECTION
-// ======================================================
 
 Console.WriteLine("[1/5] Kiem tra ket noi SQL Server...");
 
@@ -77,32 +67,29 @@ catch (Exception ex)
 
 Console.WriteLine();
 
-Console.WriteLine("[2/5] Kiem tra ket noi Neon PostgreSQL...");
+Console.WriteLine("[2/5] Kiem tra ket noi PostgreSQL...");
 
 try
 {
     if (!await targetDb.Database.CanConnectAsync())
     {
-        Console.WriteLine("ERROR: Khong ket noi duoc Neon PostgreSQL.");
+        Console.WriteLine("ERROR: Khong ket noi duoc PostgreSQL.");
         return;
     }
 
-    Console.WriteLine("      Neon PostgreSQL: OK");
+    Console.WriteLine("      PostgreSQL: OK");
 }
 catch (Exception ex)
 {
-    Console.WriteLine("ERROR Neon:");
+    Console.WriteLine("ERROR PostgreSQL:");
     Console.WriteLine(ex.Message);
     return;
 }
 
 Console.WriteLine();
 
-// ======================================================
-// 4. CHECK TARGET DATA - SUPPORT RESUME
-// ======================================================
 
-Console.WriteLine("[3/5] Kiem tra du lieu tren Neon...");
+Console.WriteLine("[3/5] Kiem tra du lieu tren PostgreSQL...");
 Console.WriteLine();
 
 var migrationItems = new[]
@@ -145,27 +132,18 @@ foreach (var (name, type) in migrationItems)
         targetDb,
         type);
 
-    // ==================================================
-    // Target đã có đủ dữ liệu -> sẽ SKIP
-    // ==================================================
     if (targetCount == sourceCount)
     {
         Console.WriteLine(
-            $"SKIP : {name,-25} SQL={sourceCount,-6} Neon={targetCount}");
+            $"SKIP : {name,-25} SQL={sourceCount,-6} PostgreSQL={targetCount}");
     }
 
-    // ==================================================
-    // Target chưa có dữ liệu -> sẵn sàng COPY
-    // ==================================================
     else if (targetCount == 0)
     {
         Console.WriteLine(
-            $"READY: {name,-25} SQL={sourceCount,-6} Neon=0 -> COPY");
+            $"READY: {name,-25} SQL={sourceCount,-6} PostgreSQL=0 -> COPY");
     }
 
-    // ==================================================
-    // Target có một phần dữ liệu -> DỪNG
-    // ==================================================
     else if (targetCount < sourceCount)
     {
         Console.WriteLine(
@@ -174,9 +152,6 @@ foreach (var (name, type) in migrationItems)
         hasPartialData = true;
     }
 
-    // ==================================================
-    // Target nhiều dữ liệu hơn source -> DỪNG
-    // ==================================================
     else
     {
         Console.WriteLine(
@@ -187,9 +162,6 @@ foreach (var (name, type) in migrationItems)
     }
 }
 
-// ======================================================
-// 5. ABORT IF PARTIAL DATA EXISTS
-// ======================================================
 
 if (hasPartialData)
 {
@@ -217,21 +189,19 @@ if (hasPartialData)
 
 Console.WriteLine();
 Console.WriteLine(
-    "      Neon san sang de RESUME migration.");
+    "      PostgreSQL san sang de migration.");
 
 Console.WriteLine();
 
-// ======================================================
-// 6. CONFIRM
-// ======================================================
 
 Console.WriteLine("==============================================");
 Console.WriteLine("SAN SANG COPY DU LIEU");
 Console.WriteLine("==============================================");
 Console.WriteLine();
 
-Console.WriteLine("Nguon : SQL Server BeautyBookingDb");
-Console.WriteLine("Dich  : Neon PostgreSQL");
+Console.WriteLine($"Nguon : SQL Server {new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(sqlServerConnection).InitialCatalog}");
+var targetConnectionInfo = new NpgsqlConnectionStringBuilder(postgresConnection);
+Console.WriteLine($"Dich  : PostgreSQL {targetConnectionInfo.Host}/{targetConnectionInfo.Database}");
 Console.WriteLine();
 
 Console.WriteLine(
@@ -251,9 +221,6 @@ Console.WriteLine();
 Console.WriteLine("Bat dau migration...");
 Console.WriteLine();
 
-// ======================================================
-// 7. MIGRATION ORDER
-// ======================================================
 
 // Phải copy theo thứ tự FK.
 //
@@ -324,10 +291,6 @@ var migrationOrder = new (string Name, Type Type)[]
     ("WithdrawalRequests", typeof(WithdrawalRequest))
 };
 
-// ======================================================
-// 8. COPY DATA
-// ======================================================
-
 var totalCopied = 0;
 
 foreach (var (name, type) in migrationOrder)
@@ -340,7 +303,6 @@ foreach (var (name, type) in migrationOrder)
         targetDb,
         type);
 
-    // Đã copy đầy đủ -> bỏ qua
     if (targetCount == sourceCount)
     {
         Console.WriteLine("----------------------------------------------");
@@ -398,10 +360,6 @@ foreach (var (name, type) in migrationOrder)
 
 Console.WriteLine();
 
-// ======================================================
-// 9. RESET POSTGRESQL SEQUENCES
-// ======================================================
-
 Console.WriteLine("[4/5] Reset PostgreSQL sequences...");
 Console.WriteLine();
 
@@ -420,8 +378,6 @@ foreach (var (_, type) in migrationOrder)
 
 // SystemConfig cũng có Id identity/sequence.
 // Dù không copy dữ liệu nhưng vẫn reset sequence
-// dựa trên 14 dòng seed hiện tại.
-
 try
 {
     await ResetSequenceAsync(
@@ -433,10 +389,6 @@ catch (Exception ex)
     Console.WriteLine(
         $"WARNING: Khong reset sequence SystemConfig: {ex.Message}");
 }
-
-// ======================================================
-// 10. VERIFY
-// ======================================================
 
 Console.WriteLine();
 Console.WriteLine("[5/5] Kiem tra lai so luong record...");
@@ -460,7 +412,7 @@ foreach (var (name, type) in migrationOrder)
             : "ERROR";
 
     Console.WriteLine(
-        $"{status,-5} {name,-25} SQL={sourceCount,-6} Neon={targetCount}");
+        $"{status,-5} {name,-25} SQL={sourceCount,-6} PostgreSQL={targetCount}");
 
     if (sourceCount != targetCount)
     {
@@ -484,11 +436,6 @@ Console.WriteLine("==============================================");
 Console.WriteLine();
 Console.WriteLine($"Tong record da copy: {totalCopied}");
 Console.WriteLine();
-
-
-// ======================================================
-// FUNCTIONS
-// ======================================================
 
 static async Task<int> GetCountAsync(
     AppDbContext db,
@@ -528,9 +475,6 @@ static async Task<int> CopyEntityAsync(
     AppDbContext targetDb,
     Type entityType)
 {
-    // ==================================================
-    // 1. Lấy DbSet<TEntity> của SQL Server
-    // ==================================================
 
     var setMethod = typeof(DbContext)
         .GetMethods(BindingFlags.Public | BindingFlags.Instance)
@@ -544,11 +488,6 @@ static async Task<int> CopyEntityAsync(
 
     var sourceSet =
         genericSetMethod.Invoke(sourceDb, null)!;
-
-
-    // ==================================================
-    // 2. ToListAsync<TEntity>()
-    // ==================================================
 
     var toListMethod =
         typeof(EntityFrameworkQueryableExtensions)
@@ -583,21 +522,11 @@ static async Task<int> CopyEntityAsync(
             resultProperty!.GetValue(task)!;
 
 
-    // ==================================================
-    // 3. Không có dữ liệu
-    // ==================================================
-
     if (sourceEntities.Count == 0)
     {
         return 0;
     }
 
-
-    // ==================================================
-    // 4. Tạo entity mới
-    //    CHỈ COPY SCALAR PROPERTIES
-    //    KHÔNG COPY NAVIGATION PROPERTIES
-    // ==================================================
 
     var cleanEntities =
         (System.Collections.IList)
@@ -636,11 +565,6 @@ static async Task<int> CopyEntityAsync(
 
         cleanEntities.Add(newEntity);
     }
-
-
-    // ==================================================
-    // 5. Add vào PostgreSQL
-    // ==================================================
 
     var addEntitiesMethod =
         typeof(ProgramHelpers)
@@ -784,7 +708,6 @@ static async Task ResetSequenceAsync(
 
     // Nếu MAX(Id) = 100
     // thì sequence được đặt thành 101,
-    // next INSERT sẽ dùng 101.
     var sql =
         $"""
         SELECT setval(

@@ -38,9 +38,15 @@ namespace BeautyBookingSystem.Infrastructure.Repositories
                 .FirstOrDefaultAsync(x => x.Id == id);
         }
 
-        public Task<List<Store>> GetAllActiveAsync()
+        public async Task<List<Store>> GetAllActiveAsync()
         {
-            throw new NotImplementedException();
+            return await _context.Stores
+                .AsNoTracking()
+                .Where(store =>
+                    store.ApprovalStatus == ApprovalStatus.Approved &&
+                    store.IsOpen)
+                .OrderBy(store => store.Name)
+                .ToListAsync();
         }
     }
 }

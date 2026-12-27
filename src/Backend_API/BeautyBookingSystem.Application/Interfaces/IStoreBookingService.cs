@@ -11,6 +11,7 @@ namespace BeautyBookingSystem.Application.Interfaces
     public interface IStoreBookingService
     {
         Task<List<StoreBookingListDto>> GetBookingsAsync(string? status = null, int? staffId = null, DateTime? startDate = null, DateTime? endDate = null);
+        Task<List<StoreCalendarBookingDto>> GetCalendarBookingsAsync(DateTime fromDate, DateTime toDate, int? staffId = null);
 
         Task<StoreBookingDetailDto> GetBookingDetailAsync(int bookingId);
 

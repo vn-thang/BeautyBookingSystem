@@ -9,16 +9,22 @@ import '../models/store_booking_model.dart';
 class BookingCard extends StatelessWidget {
   final StoreBookingListModel booking;
   final VoidCallback onTap;
+  final bool showCreatedAt;
   String getInitials(String name) {
-  if (name.isEmpty) return '?';
+    if (name.isEmpty) return '?';
 
-  final parts = name.trim().split(' ');
-  if (parts.length == 1) return parts[0][0].toUpperCase();
+    final parts = name.trim().split(' ');
+    if (parts.length == 1) return parts[0][0].toUpperCase();
 
-  return (parts.first[0] + parts.last[0]).toUpperCase();
-}
+    return (parts.first[0] + parts.last[0]).toUpperCase();
+  }
 
-  const BookingCard({super.key, required this.booking, required this.onTap});
+  const BookingCard({
+    super.key,
+    required this.booking,
+    required this.onTap,
+    this.showCreatedAt = true,
+  });
 
   (String, Color) _getStatusInfo(String status) {
     switch (status.toLowerCase()) {
@@ -27,17 +33,19 @@ class BookingCard extends StatelessWidget {
       case 'depositpaid':
         return ('Đã cọc', const Color(0xFF00897B));
       case 'confirmed':
-        return ('Đã duyệt', const Color(0xFF0068FF)); 
+        return ('Đã duyệt', const Color(0xFF0068FF));
       case 'completed':
         return ('Hoàn thành', AppColors.success);
       case 'cancelled':
         return ('Đã hủy', AppColors.error);
+      case 'noshow':
+        return ('Không đến', const Color(0xFF7B1FA2));
       default:
         return ('Không rõ', AppColors.textSub);
     }
   }
 
- @override
+  @override
   Widget build(BuildContext context) {
     final statusInfo = _getStatusInfo(booking.status);
 
@@ -54,30 +62,34 @@ class BookingCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             CircleAvatar(
-  radius: 30, 
-  backgroundColor: AppColors.primary.withValues(alpha: 0.1),
-  backgroundImage: (booking.avatarUrl != null && booking.avatarUrl!.isNotEmpty)
-      ? NetworkImage(booking.avatarUrl!)
-      : null,
-  child: (booking.avatarUrl == null || booking.avatarUrl!.isEmpty)
-      ? Text(
-          getInitials(booking.customerName),
-          style: AppTextStyles.bodyText.copyWith(
-            color: AppColors.primary,
-            fontWeight: FontWeight.bold,
-          ),
-        )
-      : null,
-),
+              radius: 30,
+              backgroundColor: AppColors.primary.withValues(alpha: 0.1),
+              backgroundImage:
+                  (booking.avatarUrl != null && booking.avatarUrl!.isNotEmpty)
+                  ? NetworkImage(booking.avatarUrl!)
+                  : null,
+              child: (booking.avatarUrl == null || booking.avatarUrl!.isEmpty)
+                  ? Text(
+                      getInitials(booking.customerName),
+                      style: AppTextStyles.bodyText.copyWith(
+                        color: AppColors.primary,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    )
+                  : null,
+            ),
             const SizedBox(width: AppSpacing.md),
-            
+
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    booking.customerName, 
-                    style: AppTextStyles.bodyText.copyWith(fontWeight: FontWeight.bold, fontSize: 16),
+                    booking.customerName,
+                    style: AppTextStyles.bodyText.copyWith(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 16,
+                    ),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -89,41 +101,57 @@ class BookingCard extends StatelessWidget {
                       Flexible(
                         child: Text(
                           Formatters.formatCurrency(booking.finalPrice),
-                          style: AppTextStyles.bodyText.copyWith(color: AppColors.primary, fontWeight: FontWeight.bold),
+                          style: AppTextStyles.bodyText.copyWith(
+                            color: AppColors.primary,
+                            fontWeight: FontWeight.bold,
+                          ),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
                       const SizedBox(width: AppSpacing.sm),
                       Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
                         decoration: BoxDecoration(
-                          color: statusInfo.$2.withValues(alpha: 0.1), 
+                          color: statusInfo.$2.withValues(alpha: 0.1),
                           borderRadius: BorderRadius.circular(4),
                         ),
                         child: Text(
-                          statusInfo.$1, 
-                          style: AppTextStyles.labelSmall.copyWith(color: statusInfo.$2, fontWeight: FontWeight.w600),
+                          statusInfo.$1,
+                          style: AppTextStyles.labelSmall.copyWith(
+                            color: statusInfo.$2,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
                     ],
                   ),
                   const SizedBox(height: AppSpacing.xs),
 
-                  Row(
-                    children: [
-                      const Icon(Icons.access_time, size: 14, color: AppColors.textSub),
-                      const SizedBox(width: AppSpacing.xs),
-                      Expanded( 
-                        child: Text(
-                          Formatters.formatDateTime(booking.createdAt), 
-                          style: AppTextStyles.labelSmall.copyWith(color: AppColors.textSub),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                  if (showCreatedAt)
+                    Row(
+                      children: [
+                        const Icon(
+                          Icons.access_time,
+                          size: 14,
+                          color: AppColors.textSub,
                         ),
-                      ),
-                    ],
-                  ),
+                        const SizedBox(width: AppSpacing.xs),
+                        Expanded(
+                          child: Text(
+                            Formatters.formatDateTime(booking.createdAt),
+                            style: AppTextStyles.labelSmall.copyWith(
+                              color: AppColors.textSub,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
                 ],
               ),
             ),

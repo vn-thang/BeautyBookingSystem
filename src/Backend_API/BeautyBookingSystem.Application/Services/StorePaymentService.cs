@@ -18,13 +18,20 @@ namespace BeautyBookingSystem.Application.Services
         private readonly IMapper _mapper;
         private readonly ICurrentUserService _currentUserService;
         private readonly INotificationService _notificationService;
+        private readonly ICustomerPaymentService _customerPaymentService;
 
-        public StorePaymentService(IUnitOfWork unitOfWork, IMapper mapper, ICurrentUserService currentUserService, INotificationService notificationService)
+        public StorePaymentService(
+            IUnitOfWork unitOfWork,
+            IMapper mapper,
+            ICurrentUserService currentUserService,
+            INotificationService notificationService,
+            ICustomerPaymentService customerPaymentService)
         {
             _unitOfWork = unitOfWork;
             _mapper = mapper;
             _currentUserService = currentUserService;
             _notificationService = notificationService;
+            _customerPaymentService = customerPaymentService;
         }
 
         public async Task<List<StorePaymentListDto>> GetPaymentsAsync(PaymentFilterRequest request)
@@ -107,20 +114,57 @@ namespace BeautyBookingSystem.Application.Services
         {
             int storeId = await _currentUserService.GetCurrentStoreIdAsync();
 
-            var payment = await _unitOfWork.PaymentRepository.GetQueryable()
-                .Include(p => p.Booking)
-                .FirstOrDefaultAsync(p => p.Id == paymentId && p.Booking.StoreId == storeId);
+            var initialPayment = await _unitOfWork.PaymentRepository.GetQueryable()
+                .AsNoTracking()
+                .Include(payment => payment.Booking)
+                .FirstOrDefaultAsync(payment =>
+                    payment.Id == paymentId &&
+                    payment.Booking.StoreId == storeId);
 
-            if (payment == null)
+            if (initialPayment == null)
                 throw new NotFoundException("Không tìm thấy giao dịch này.");
 
+            if (initialPayment.PaymentMethod == PaymentMethod.VNPAY)
+            {
+                return await _customerPaymentService.RefundPaymentAsync(
+                    paymentId,
+                    storeId,
+                    "StoreOwner");
+            }
+
+            if (initialPayment.PaymentMethod != PaymentMethod.COD)
+                throw new BadRequestException("Phương thức thanh toán này không hỗ trợ hoàn tiền.");
+
+            using var transaction = await _unitOfWork.BeginTransactionAsync(
+                System.Data.IsolationLevel.ReadCommitted);
+            await _unitOfWork.AcquireResourceLockAsync(
+                $"booking-payments:{initialPayment.BookingId}");
+
+            var payment = await _unitOfWork.PaymentRepository.GetQueryable()
+                .Include(candidate => candidate.Booking)
+                .FirstOrDefaultAsync(candidate =>
+                    candidate.Id == paymentId &&
+                    candidate.Booking.StoreId == storeId);
+            if (payment == null)
+                throw new NotFoundException("Không tìm thấy giao dịch này.");
+            if (payment.Status == PaymentStatus.Refunded)
+            {
+                await transaction.CommitAsync();
+                return true;
+            }
             if (payment.Status != PaymentStatus.Success)
-                throw new Exception("Giao dịch chưa thành công, không thể hoàn tiền.");
+                throw new BadRequestException("Giao dịch chưa thành công, không thể hoàn tiền.");
 
             payment.Status = PaymentStatus.Refunded;
+            payment.RefundedAt = DateTime.UtcNow;
+            payment.RefundReason = "StoreOwner";
+            payment.RefundResponseCode = "MANUAL_COD_REFUND";
+            payment.RefundResponseMessage =
+                "Đã ghi nhận hoàn tiền COD thủ công.";
 
             _unitOfWork.PaymentRepository.Update(payment);
             var result = await _unitOfWork.SaveChangesAsync() > 0;
+            await transaction.CommitAsync();
 
             if (result && payment.Booking.CustomerId.HasValue)
             {

@@ -8,6 +8,7 @@ using BeautyBookingSystem.Domain.Constants;
 using BeautyBookingSystem.Domain.Entities;
 using BeautyBookingSystem.Domain.Enums;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using System;
 using System.Linq;
 using System.Threading.Tasks;
@@ -21,6 +22,7 @@ namespace BeautyBookingSystem.Application.Services
         private readonly INotificationService _notificationService;
         private readonly ICurrentUserService _currentUserService;
         private readonly IStoreVnPayService _vnPayService;
+        private readonly ILogger<StoreWalletService> _logger;
 
         private const decimal DEFAULT_COMMISSION_RATE = 10m; 
 
@@ -29,13 +31,15 @@ namespace BeautyBookingSystem.Application.Services
             IMapper mapper, 
             INotificationService notificationService, 
             ICurrentUserService currentUserService,
-            IStoreVnPayService vnPayService)
+            IStoreVnPayService vnPayService,
+            ILogger<StoreWalletService> logger)
         {
             _unitOfWork = unitOfWork;
             _mapper = mapper;
             _notificationService = notificationService;
             _currentUserService = currentUserService;
             _vnPayService = vnPayService;
+            _logger = logger;
         }
 
         public async Task<WalletBalanceDto> GetWalletBalanceAsync()
@@ -139,12 +143,30 @@ namespace BeautyBookingSystem.Application.Services
 
         public async Task<decimal> ProcessBookingCommissionAsync(int bookingId)
         {
-            var booking = await _unitOfWork.BookingRepository.GetQueryable()
+            var initialBooking = await _unitOfWork.BookingRepository.GetQueryable()
+                .AsNoTracking()
                 .Include(b => b.Store)
                 .FirstOrDefaultAsync(b => b.Id == bookingId);
 
-            if (booking == null) throw new NotFoundException("Không tìm thấy đơn hàng.");
-            if (booking.SystemFee > 0) throw new BadRequestException("Đơn hàng này đã được tính phí hoa hồng.");
+            if (initialBooking == null)
+                throw new NotFoundException("Không tìm thấy đơn hàng.");
+
+            using var transaction = await _unitOfWork.BeginTransactionAsync(
+                System.Data.IsolationLevel.ReadCommitted);
+            await _unitOfWork.AcquireResourceLockAsync($"booking-state:{bookingId}");
+            await _unitOfWork.AcquireResourceLockAsync(
+                $"store-wallet:{initialBooking.StoreId}");
+
+            var booking = await _unitOfWork.BookingRepository.GetQueryable()
+                .Include(candidate => candidate.Store)
+                .FirstOrDefaultAsync(candidate => candidate.Id == bookingId);
+            if (booking == null)
+                throw new NotFoundException("Không tìm thấy đơn hàng.");
+            if (booking.SystemFee > 0)
+            {
+                await transaction.CommitAsync();
+                return 0;
+            }
 
             var store = booking.Store;
             decimal rate = 0;
@@ -170,7 +192,7 @@ namespace BeautyBookingSystem.Application.Services
             store.WalletBalance = balanceAfter;
             booking.SystemFee = feeAmount; 
 
-            var transaction = new WalletTransaction
+            var walletTransaction = new WalletTransaction
             {
                 StoreId = store.Id,
                 BookingId = booking.Id,
@@ -182,7 +204,7 @@ namespace BeautyBookingSystem.Application.Services
                 Description = $"Trừ {rate}% phí giao dịch cho đơn hàng #{booking.Id}" 
             };
 
-            await _unitOfWork.WalletTransactionRepository.AddAsync(transaction);
+            await _unitOfWork.WalletTransactionRepository.AddAsync(walletTransaction);
 
             bool isStoreLocked = false;
             if (store.WalletBalance <= store.MinimumBalance && store.IsOpen)
@@ -194,14 +216,25 @@ namespace BeautyBookingSystem.Application.Services
             _unitOfWork.StoreRepository.Update(store);
             _unitOfWork.BookingRepository.Update(booking);
 
-            var result = await _unitOfWork.SaveChangesAsync() > 0;
-            if (result && isStoreLocked)
+            await _unitOfWork.SaveChangesAsync();
+            await transaction.CommitAsync();
+
+            if (isStoreLocked)
             {
-                _ = _notificationService.CreateAndSendNotificationAsync(
-                    store.OwnerId,
-                    "⚠️ Cửa hàng tạm ẩn do hết số dư",
-                    $"Ví của bạn đã giảm xuống {store.WalletBalance:N0}đ. Cửa hàng đã tạm thời bị ẩn khỏi hệ thống. Vui lòng nạp thêm tiền để tiếp tục nhận khách.",
-                    NotificationType.SystemAlert);
+                try
+                {
+                    await _notificationService.CreateAndSendNotificationAsync(
+                        store.OwnerId,
+                        "⚠️ Cửa hàng tạm ẩn do hết số dư",
+                        $"Ví của bạn đã giảm xuống {store.WalletBalance:N0}đ. Cửa hàng đã tạm thời bị ẩn khỏi hệ thống. Vui lòng nạp thêm tiền để tiếp tục nhận khách.",
+                        NotificationType.SystemAlert);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex,
+                        "Commission for booking {BookingId} committed but notification failed.",
+                        booking.Id);
+                }
             }
 
             return feeAmount;
@@ -210,8 +243,11 @@ namespace BeautyBookingSystem.Application.Services
        public async Task<int> ProcessMonthlyAppFeeAsync()
         {
             int processedCount = 0;
+            var now = DateTime.UtcNow;
             var dueStores = await _unitOfWork.StoreRepository.GetQueryable()
-                .Where(s => s.IsOpen && s.NextBillingDate <= DateTime.UtcNow)
+                .AsNoTracking()
+                .Where(s => s.IsOpen && s.NextBillingDate <= now)
+                .Select(s => s.Id)
                 .ToListAsync();
 
             if (!dueStores.Any()) return 0;
@@ -223,19 +259,32 @@ namespace BeautyBookingSystem.Application.Services
                                         ? parsedFee 
                                         : 200000m; 
 
-            foreach (var store in dueStores)
+            foreach (var storeId in dueStores)
             {
+                using var transaction = await _unitOfWork.BeginTransactionAsync(
+                    System.Data.IsolationLevel.ReadCommitted);
+                await _unitOfWork.AcquireResourceLockAsync($"store-wallet:{storeId}");
+
+                var store = await _unitOfWork.StoreRepository.GetByIdAsync(storeId);
+                if (store == null || !store.IsOpen ||
+                    !store.NextBillingDate.HasValue ||
+                    store.NextBillingDate.Value > DateTime.UtcNow)
+                {
+                    await transaction.CommitAsync();
+                    continue;
+                }
+
                 decimal monthlyFee = store.MonthlyAppFee > 0 
                                      ? store.MonthlyAppFee 
                                      : defaultMonthlyFee; 
                 
                 decimal balanceBefore = store.WalletBalance;
-                decimal balanceAfter = balanceBefore - monthlyFee;
-                store.WalletBalance = balanceAfter;
+                var billingMonth = store.NextBillingDate.Value;
+                store.WalletBalance -= monthlyFee;
+                store.NextBillingDate = billingMonth.AddMonths(1);
+                decimal balanceAfter = store.WalletBalance;
 
-                store.NextBillingDate = store.NextBillingDate?.AddMonths(1) ?? DateTime.UtcNow.AddMonths(1);
-
-                var transaction = new WalletTransaction
+                var walletTransaction = new WalletTransaction
                 {
                     StoreId = store.Id,
                     Amount = -monthlyFee, 
@@ -243,10 +292,10 @@ namespace BeautyBookingSystem.Application.Services
                     Status = TransactionStatus.Completed, 
                     BalanceBefore = balanceBefore,
                     BalanceAfter = balanceAfter,
-                    Description = $"Thu phí duy trì nền tảng tháng {DateTime.UtcNow.Month}/{DateTime.UtcNow.Year}"
+                    Description = $"Thu phí duy trì nền tảng tháng {billingMonth.Month}/{billingMonth.Year}"
                 };
 
-                await _unitOfWork.WalletTransactionRepository.AddAsync(transaction);
+                await _unitOfWork.WalletTransactionRepository.AddAsync(walletTransaction);
 
                 bool isStoreLocked = false;
                 if (store.WalletBalance <= store.MinimumBalance)
@@ -256,27 +305,27 @@ namespace BeautyBookingSystem.Application.Services
                 }
 
                 _unitOfWork.StoreRepository.Update(store);
-                
-                if (isStoreLocked)
-                {
-                     _ = _notificationService.CreateAndSendNotificationAsync(store.OwnerId, 
-                         "⚠️ Cửa hàng bị tạm khóa", 
-                         $"Hệ thống vừa thu {monthlyFee:N0}đ phí duy trì. Số dư ví hiện tại là {store.WalletBalance:N0}đ (Vượt mức nợ cho phép). Vui lòng nạp thêm tiền để mở lại.", 
-                         NotificationType.SystemAlert);
-                }
-                else
-                {
-                     _ = _notificationService.CreateAndSendNotificationAsync(store.OwnerId, 
-                         "💳 Thanh toán phí tháng", 
-                         $"Hệ thống đã tự động trừ {monthlyFee:N0}đ phí duy trì nền tảng tháng này.", 
-                         NotificationType.SystemAlert);
-                }
-                processedCount++;
-            }
 
-            if (processedCount > 0)
-            {
                 await _unitOfWork.SaveChangesAsync();
+                await transaction.CommitAsync();
+                processedCount++;
+
+                try
+                {
+                    await _notificationService.CreateAndSendNotificationAsync(
+                        store.OwnerId,
+                        isStoreLocked ? "⚠️ Cửa hàng bị tạm khóa" : "💳 Thanh toán phí tháng",
+                        isStoreLocked
+                            ? $"Hệ thống vừa thu {monthlyFee:N0}đ phí duy trì. Số dư ví hiện tại là {store.WalletBalance:N0}đ. Vui lòng nạp thêm để mở lại."
+                            : $"Hệ thống đã tự động trừ {monthlyFee:N0}đ phí duy trì nền tảng tháng này.",
+                        NotificationType.SystemAlert);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex,
+                        "Monthly fee for store {StoreId} committed but notification failed.",
+                        store.Id);
+                }
             }
 
             return processedCount;
@@ -286,6 +335,22 @@ namespace BeautyBookingSystem.Application.Services
         {
             if (amount <= 0) throw new BadRequestException("Số tiền nạp phải lớn hơn 0.");
 
+            using var transaction = await _unitOfWork.BeginTransactionAsync(
+                System.Data.IsolationLevel.ReadCommitted);
+            await _unitOfWork.AcquireResourceLockAsync($"store-wallet:{storeId}");
+
+            var duplicateTopUp = await _unitOfWork.WalletTransactionRepository
+                .GetQueryable()
+                .AnyAsync(entry =>
+                    entry.StoreId == storeId &&
+                    entry.Type == TransactionType.TopUp &&
+                    entry.Description == note);
+            if (duplicateTopUp)
+            {
+                await transaction.CommitAsync();
+                return true;
+            }
+
             var store = await _unitOfWork.StoreRepository.GetByIdAsync(storeId);
             if (store == null) throw new NotFoundException("Không tìm thấy cửa hàng.");
 
@@ -294,7 +359,7 @@ namespace BeautyBookingSystem.Application.Services
 
             store.WalletBalance = balanceAfter;
 
-            var transaction = new WalletTransaction
+            var walletTransaction = new WalletTransaction
             {
                 StoreId = store.Id,
                 Amount = amount, 
@@ -305,7 +370,7 @@ namespace BeautyBookingSystem.Application.Services
                 Description = string.IsNullOrWhiteSpace(note) ? "Nạp tiền vào ví" : note
             };
 
-            await _unitOfWork.WalletTransactionRepository.AddAsync(transaction);
+            await _unitOfWork.WalletTransactionRepository.AddAsync(walletTransaction);
 
             bool isStoreUnlocked = false;
             if (store.WalletBalance > store.MinimumBalance && !store.IsOpen)
@@ -316,17 +381,27 @@ namespace BeautyBookingSystem.Application.Services
 
             _unitOfWork.StoreRepository.Update(store);
             var result = await _unitOfWork.SaveChangesAsync() > 0;
+            await transaction.CommitAsync();
 
             if (result)
             {
                 string message = $"Nạp thành công {amount:N0}đ vào ví.";
                 if (isStoreUnlocked) message += " Cửa hàng của bạn đã tự động mở lại!";
 
-                _ = _notificationService.CreateAndSendNotificationAsync(
-                    store.OwnerId,
-                    "💰 Nạp tiền thành công",
-                    message,
-                    NotificationType.SystemAlert);
+                try
+                {
+                    await _notificationService.CreateAndSendNotificationAsync(
+                        store.OwnerId,
+                        "💰 Nạp tiền thành công",
+                        message,
+                        NotificationType.SystemAlert);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex,
+                        "Top-up for store {StoreId} committed but notification failed.",
+                        store.Id);
+                }
             }
 
             return result;
@@ -342,73 +417,119 @@ namespace BeautyBookingSystem.Application.Services
 {
     var response = _vnPayService.PaymentExecute();
 
-    if (!response.Success)
+           if (!response.Success ||
+               response.Amount <= 0 ||
+               string.IsNullOrWhiteSpace(response.TransactionId))
     {
         throw new BadRequestException("Giao dịch nạp tiền qua VNPay thất bại hoặc chữ ký không hợp lệ.");
     }
 
-    string expectedNote = $"Nạp tiền qua VNPay. Mã GD: {response.TransactionId}";
-
-    bool isAlreadyProcessed = await _unitOfWork.WalletTransactionRepository
-        .GetQueryable()
-        .AnyAsync(t => t.Description == expectedNote && t.Type == TransactionType.TopUp);
-
-    if (isAlreadyProcessed)
+           var separator = response.OrderId.IndexOf('_');
+           if (separator <= 0 ||
+               !int.TryParse(response.OrderId.Substring(0, separator), out var storeId))
     {
-        return $"beautybooking://payment-result?success=true&amount={response.Amount}";
+               throw new BadRequestException("Mã tham chiếu nạp tiền không hợp lệ.");
     }
-    int storeId = int.Parse(response.OrderId.Split('_')[0]);
-    decimal amount = response.Amount; 
+           var expectedNote = $"VNPay top-up order {response.OrderId} transaction {response.TransactionId}";
 
-    await TopUpWalletAsync(storeId, amount, expectedNote);
-    
-    return $"beautybooking://payment-result?success=true&amount={amount}";
+           await TopUpWalletAsync(storeId, response.Amount, expectedNote);
+
+           return $"beautybooking://payment-result?success=true&amount={response.Amount}";
 }
 
         public async Task<decimal> ProcessBookingPenaltyAsync(int bookingId)
         {
+            var initialBooking = await _unitOfWork.BookingRepository.GetQueryable()
+                .AsNoTracking()
+                .Where(booking => booking.Id == bookingId)
+                .Select(booking => new { booking.StoreId })
+                .FirstOrDefaultAsync();
+
+            if (initialBooking == null)
+                throw new NotFoundException("Không tìm thấy đơn hàng.");
+
+            using var transaction = _unitOfWork.HasActiveTransaction
+                ? null
+                : await _unitOfWork.BeginTransactionAsync(
+                    System.Data.IsolationLevel.ReadCommitted);
+            await _unitOfWork.AcquireResourceLockAsync($"booking-state:{bookingId}");
+            await _unitOfWork.AcquireResourceLockAsync(
+                $"store-wallet:{initialBooking.StoreId}");
+
             var booking = await _unitOfWork.BookingRepository.GetQueryable()
-                .Include(b => b.Store)
-                .FirstOrDefaultAsync(b => b.Id == bookingId);
+                .Include(candidate => candidate.Payments)
+                .FirstOrDefaultAsync(candidate => candidate.Id == bookingId);
 
-            if (booking == null) throw new NotFoundException("Không tìm thấy đơn hàng.");
-            if (booking.DepositAmount <= 0) return 0; 
-            var store = booking.Store;
+            if (booking == null)
+                throw new NotFoundException("Không tìm thấy đơn hàng.");
+
+            if ((booking.Status != BookingStatus.NoShow &&
+                 booking.Status != BookingStatus.Cancelled) ||
+                booking.DepositAmount <= 0 ||
+                !booking.Payments.Any(payment =>
+                    payment.Status == PaymentStatus.Success &&
+                    payment.PaymentType == PaymentType.Deposit))
+            {
+                if (transaction != null)
+                    await transaction.CommitAsync();
+                return 0;
+            }
+
+            var existingPenalty = await _unitOfWork.WalletTransactionRepository
+                .GetQueryable()
+                .AnyAsync(entry =>
+                    entry.BookingId == bookingId &&
+                    entry.Type == TransactionType.BookingPenalty);
+            if (existingPenalty)
+            {
+                if (transaction != null)
+                    await transaction.CommitAsync();
+                return 0;
+            }
+
+            var store = await _unitOfWork.StoreRepository
+                .GetByIdFreshAsync(booking.StoreId);
+            if (store == null)
+                throw new NotFoundException("Không tìm thấy cửa hàng.");
+
             var penaltyConfig = await _unitOfWork.SystemConfigRepository.GetQueryable()
-                .FirstOrDefaultAsync(c => c.Key == "PenaltyCommissionPercent");
-            
-            decimal adminRate = penaltyConfig != null && decimal.TryParse(penaltyConfig.Value, out var parsedRate) 
-                                ? parsedRate : 20m; 
+                .FirstOrDefaultAsync(config =>
+                    config.Key == SystemConfigKeys.PenaltyCommissionPercent);
+            decimal adminRate =
+                penaltyConfig != null &&
+                decimal.TryParse(penaltyConfig.Value, out var parsedRate)
+                    ? parsedRate
+                    : 15m;
+            decimal adminFee = decimal.Round(
+                booking.DepositAmount * (adminRate / 100m),
+                2,
+                MidpointRounding.AwayFromZero);
 
-            decimal adminFee = booking.DepositAmount * (adminRate / 100m);
-            decimal storeEarn = booking.DepositAmount - adminFee;
+            var balanceBefore = store.WalletBalance;
+            store.WalletBalance -= adminFee;
+            if (store.WalletBalance <= store.MinimumBalance)
+                store.IsOpen = false;
+            booking.SystemFee = adminFee;
 
-            decimal balanceBefore = store.WalletBalance;
-            decimal balanceAfter = balanceBefore + storeEarn;
-            store.WalletBalance = balanceAfter;
-
-            var transaction = new WalletTransaction
+            await _unitOfWork.WalletTransactionRepository.AddAsync(new WalletTransaction
             {
                 StoreId = store.Id,
                 BookingId = booking.Id,
-                Amount = storeEarn, 
-                Type = TransactionType.TopUp, 
-                Status = TransactionStatus.Completed, 
+                Amount = -adminFee,
+                Type = TransactionType.BookingPenalty,
+                Status = TransactionStatus.Completed,
                 BalanceBefore = balanceBefore,
-                BalanceAfter = balanceAfter,
-                Description = $"Bồi thường hủy lịch sát giờ đơn #{booking.Id}. " + 
-                              $"(Cọc: {booking.DepositAmount:N0}đ, Trừ phí hệ thống {adminRate}%: -{adminFee:N0}đ)"
-            };
+                BalanceAfter = store.WalletBalance,
+                Description = $"Phí xử lý khách không đến cho đơn #{booking.Id} ({adminRate}%)."
+            });
 
-            await _unitOfWork.WalletTransactionRepository.AddAsync(transaction);
-            if (store.WalletBalance > store.MinimumBalance && !store.IsOpen)
-            {
-                store.IsOpen = true;
-            }
             _unitOfWork.StoreRepository.Update(store);
+            _unitOfWork.BookingRepository.Update(booking);
             await _unitOfWork.SaveChangesAsync();
+            if (transaction != null)
+                await transaction.CommitAsync();
 
-            return storeEarn;
+            return adminFee;
         }
 
         public async Task ReceiveDepositAsync(int bookingId)

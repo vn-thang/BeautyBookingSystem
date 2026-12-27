@@ -6,6 +6,8 @@ using BeautyBookingSystem.Domain.Entities;
 using BeautyBookingSystem.Infrastructure.Data;
 using BeautyBookingSystem.Infrastructure.Repositories;
 using BeautyBookingSystem.Infrastructure.Services;
+using BeautyBookingSystem.API.Database;
+using BeautyBookingSystem.API.Jobs;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
@@ -14,34 +16,68 @@ using FirebaseAdmin;
 using Google.Apis.Auth.OAuth2;
 using System.IO;
 using Hangfire;
+using Hangfire.Common;
 using AutoMapper;
 using System.Security.Claims;
+using Hangfire.PostgreSql;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// builder.Services.AddDbContext<AppDbContext>(options =>
-// {
-//     options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection"), 
-//         sqlOptions => 
-//         {
-//             sqlOptions.UseQuerySplittingBehavior(QuerySplittingBehavior.SplitQuery);
-//         });
-        
-//     options.ConfigureWarnings(warnings => 
-//         warnings.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.RelationalEventId.PendingModelChangesWarning));
-// });
-
-var databaseProvider = builder.Configuration["DatabaseProvider"] ?? "SqlServer";
+var databaseProvider = builder.Configuration["DatabaseProvider"] ?? "PostgreSQL";
 Console.WriteLine($"Environment: {builder.Environment.EnvironmentName}");
 Console.WriteLine($"DatabaseProvider: {databaseProvider}");
 
+var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
+    ?? throw new InvalidOperationException("ConnectionStrings:DefaultConnection is not configured.");
+if (string.IsNullOrWhiteSpace(connectionString))
+{
+    throw new InvalidOperationException("ConnectionStrings:DefaultConnection cannot be empty.");
+}
+
+if (!databaseProvider.Equals("PostgreSQL", StringComparison.OrdinalIgnoreCase) &&
+    !databaseProvider.Equals("SqlServer", StringComparison.OrdinalIgnoreCase))
+{
+    throw new InvalidOperationException($"Unsupported DatabaseProvider: {databaseProvider}.");
+}
+
+var jwtKey = builder.Configuration["Jwt:Key"];
+var jwtIssuer = builder.Configuration["Jwt:Issuer"];
+var jwtAudience = builder.Configuration["Jwt:Audience"];
+
+if (string.IsNullOrWhiteSpace(jwtKey) || Encoding.UTF8.GetByteCount(jwtKey) < 64)
+{
+    throw new InvalidOperationException("Jwt:Key must be configured with at least 64 UTF-8 bytes.");
+}
+
+if (string.IsNullOrWhiteSpace(jwtIssuer) || string.IsNullOrWhiteSpace(jwtAudience))
+{
+    throw new InvalidOperationException("Jwt:Issuer and Jwt:Audience must be configured.");
+}
+
+var corsAllowedOrigins = builder.Configuration
+    .GetSection("Cors:AllowedOrigins")
+    .Get<string[]>() ?? [];
+
+if (builder.Environment.IsProduction() && corsAllowedOrigins.Length == 0)
+{
+    throw new InvalidOperationException("Cors:AllowedOrigins must contain the deployed web origins.");
+}
+
+if (builder.Environment.IsProduction() &&
+    corsAllowedOrigins.Any(origin =>
+        !Uri.TryCreate(origin, UriKind.Absolute, out var uri) ||
+        uri.Scheme != Uri.UriSchemeHttps))
+{
+    throw new InvalidOperationException("Production CORS origins must be absolute HTTPS URLs.");
+}
+
 builder.Services.AddDbContext<AppDbContext>(options =>
 {
-    var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
-
     if (databaseProvider.Equals("PostgreSQL", StringComparison.OrdinalIgnoreCase))
     {
-        options.UseNpgsql(connectionString);
+        options.UseNpgsql(
+            connectionString,
+            postgres => postgres.MigrationsAssembly("BeautyBookingSystem.PostgreSqlMigrations"));
     }
     else
     {
@@ -67,6 +103,25 @@ builder.Services.AddHttpClient();
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddAutoMapper(config => config.AddMaps(typeof(MappingProfile).Assembly));
 
+builder.Services.AddHangfire(configuration =>
+{
+    configuration
+        .SetDataCompatibilityLevel(CompatibilityLevel.Version_180)
+        .UseSimpleAssemblyNameTypeSerializer()
+        .UseRecommendedSerializerSettings();
+
+    if (databaseProvider.Equals("PostgreSQL", StringComparison.OrdinalIgnoreCase))
+    {
+        configuration.UsePostgreSqlStorage(options =>
+            options.UseNpgsqlConnection(connectionString));
+    }
+    else
+    {
+        configuration.UseSqlServerStorage(connectionString);
+    }
+});
+builder.Services.AddHangfireServer();
+
 builder.Services.AddScoped(typeof(IGenericRepository<>), typeof(GenericRepository<>));
 builder.Services.AddScoped<IUnitOfWork, UnitOfWork>();
 builder.Services.AddScoped<IStoreRepository, StoreRepository>();
@@ -85,6 +140,7 @@ builder.Services.AddScoped<ICustomerPaymentService, CustomerPaymentService>();
 builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddScoped<IEmailService, EmailService>();
 builder.Services.AddScoped<ICurrentUserService, CurrentUserService>();
+builder.Services.AddScoped<IFirebasePhoneTokenValidator, FirebasePhoneTokenValidator>();
 builder.Services.AddScoped<IFirebasePushNotificationService, FirebasePushNotificationService>();
 builder.Services.AddScoped<INotificationService, NotificationService>();
 builder.Services.AddScoped<ISystemConfigService, SystemConfigService>();
@@ -135,8 +191,9 @@ builder.Services.AddScoped<IAdminReviewService, AdminReviewService>();
 builder.Services.AddScoped<IAdminDashboardService, AdminDashboardService>();
 builder.Services.AddScoped<IAdminBookingService, AdminBookingService>();
 builder.Services.AddScoped<IAdminWalletService, AdminWalletService>();
+builder.Services.AddScoped<IAdminOperationsService, AdminOperationsService>();
+builder.Services.AddScoped<IAdminAuditService, AdminAuditService>();
 
-var jwtKey = builder.Configuration["Jwt:Key"];
 builder.Services.AddAuthentication(options =>
 {
     options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
@@ -144,54 +201,57 @@ builder.Services.AddAuthentication(options =>
 })
 .AddJwtBearer(options =>
 {
-    options.RequireHttpsMetadata = false;
+    options.RequireHttpsMetadata = !builder.Environment.IsDevelopment();
     options.SaveToken = true;
     options.TokenValidationParameters = new TokenValidationParameters
     {
         ValidateIssuerSigningKey = true,
         IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey!)),
-        ValidateIssuer = false,
-        ValidateAudience = false,
+        ValidateIssuer = true,
+        ValidIssuer = jwtIssuer,
+        ValidateAudience = true,
+        ValidAudience = jwtAudience,
         ValidateLifetime = true,
+        RoleClaimType = ClaimTypes.Role,
+        NameClaimType = ClaimTypes.Name,
         ClockSkew = TimeSpan.Zero
     };
 });
 
-// var connectionStrings = builder.Configuration.GetConnectionString("DefaultConnection");
-// builder.Services.AddHangfire(configuration => configuration
-//     .SetDataCompatibilityLevel(CompatibilityLevel.Version_180)
-//     .UseSimpleAssemblyNameTypeSerializer()
-//     .UseRecommendedSerializerSettings()
-//     .UseSqlServerStorage(connectionStrings));
-// builder.Services.AddHangfireServer(options => 
-// {
-//     options.WorkerCount = 10; 
-//     options.SchedulePollingInterval = TimeSpan.FromSeconds(15); 
-// });
+var firebaseJson = builder.Configuration["Firebase:ServiceAccountJson"];
+var firebaseKeyPath = builder.Configuration["Firebase:ServiceAccountPath"];
+var firebaseCredential = !string.IsNullOrWhiteSpace(firebaseJson)
+    ? GoogleCredential.FromJson(firebaseJson)
+    : !string.IsNullOrWhiteSpace(firebaseKeyPath) && File.Exists(firebaseKeyPath)
+        ? GoogleCredential.FromFile(firebaseKeyPath)
+        : null;
 
-var firebaseKeyPath = Path.Combine(Directory.GetCurrentDirectory(), "firebase-key.json"); 
-if (File.Exists(firebaseKeyPath))
+if (firebaseCredential != null)
 {
     if (FirebaseApp.DefaultInstance == null) 
     {
         FirebaseApp.Create(new AppOptions()
         {
-            Credential = GoogleCredential.FromFile(firebaseKeyPath)
+            Credential = firebaseCredential
         });
         Console.WriteLine("Firebase Admin SDK initialized successfully.");
     }
 }
 else
 {
-    Console.WriteLine("CẢNH BÁO: Không tìm thấy file firebase-key.json");
+    if (builder.Environment.IsProduction())
+    {
+        throw new InvalidOperationException("Firebase service-account configuration is required in production.");
+    }
+
+    Console.WriteLine("Firebase Admin SDK is not configured.");
 }
 
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("GlobalCorsPolicy", policy =>
     {
-        policy
-            .AllowAnyOrigin()
+        policy.WithOrigins(corsAllowedOrigins)
             .AllowAnyHeader()
             .AllowAnyMethod();
     });
@@ -202,17 +262,13 @@ builder.WebHost.UseUrls($"http://0.0.0.0:{port}");
 
 var app = builder.Build();
 
-if (databaseProvider.Equals("PostgreSQL", StringComparison.OrdinalIgnoreCase))
+using (var scope = app.Services.CreateScope())
 {
-    using var scope = app.Services.CreateScope();
-
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-
-    db.Database.EnsureCreated();
+    await PostgreSqlDatabaseInitializer.ApplyMigrationsAsync(db, databaseProvider);
 }
 
 app.UseMiddleware<BeautyBookingSystem.API.Middleware.ExceptionMiddleware>();
-// app.UseHangfireDashboard("/hangfire");
 
 app.UseSwagger();
 app.UseSwaggerUI();
@@ -223,19 +279,28 @@ app.UseStaticFiles();
 
 app.UseAuthentication(); 
 app.UseAuthorization();
+app.UseMiddleware<BeautyBookingSystem.API.Middleware.AdminAuditMiddleware>();
 app.MapControllers();
 
-// RecurringJob.AddOrUpdate<IBookingCleanupService>(
-//     "auto-cancel-unpaid-bookings", 
-//     service => service.CancelExpiredPendingBookingsAsync(),
-//     "*/5 * * * *" // Biểu thức Cron: Mỗi 5 phút
-// );
-
-// RecurringJob.AddOrUpdate<IStoreWalletService>(
-//     "auto-monthly-fee-deduction", 
-//     walletService => walletService.ProcessMonthlyAppFeeAsync(), 
-//     "5 0 * * *", 
-//     new RecurringJobOptions { TimeZone = TimeZoneInfo.Local } 
-// );
+var vietnamTimeZone = TimeZoneInfo.FindSystemTimeZoneById("Asia/Ho_Chi_Minh");
+var recurringJobManager = app.Services.GetRequiredService<IRecurringJobManager>();
+recurringJobManager.AddOrUpdate(
+    "auto-cancel-unpaid-bookings",
+    Job.FromExpression<RecurringJobRunner>(
+        job => job.CancelExpiredPendingBookingsAsync()),
+    "*/5 * * * *",
+    new RecurringJobOptions());
+recurringJobManager.AddOrUpdate(
+    "auto-monthly-fee-deduction",
+    Job.FromExpression<RecurringJobRunner>(
+        job => job.ProcessMonthlyAppFeeAsync()),
+    "5 0 * * *",
+    new RecurringJobOptions { TimeZone = vietnamTimeZone });
+recurringJobManager.AddOrUpdate(
+    "notification-push-retry",
+    Job.FromExpression<RecurringJobRunner>(
+        job => job.ProcessPendingPushNotificationsAsync()),
+    "*/2 * * * *",
+    new RecurringJobOptions());
 
 app.Run();

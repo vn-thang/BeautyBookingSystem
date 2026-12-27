@@ -8,15 +8,8 @@ const FilterBar = ({
   children 
 }) => {
   return (
-    <div style={{ 
-      display: 'flex', 
-      justifyContent: 'space-between', 
-      alignItems: 'center', 
-      flexWrap: 'wrap', 
-      gap: '16px', 
-      marginBottom: '24px' 
-    }}>
-      <Space size="middle" wrap style={{ flex: 1 }}>
+    <div className="filter-bar">
+      <Space size="middle" wrap className="filter-bar-controls">
         {children}
       </Space>
 
@@ -27,7 +20,8 @@ const FilterBar = ({
           enterButton={<SearchOutlined />}
           size="large"
           onSearch={onSearch} 
-          style={{ width: '100%', maxWidth: '320px', minWidth: '250px' }}
+          className="filter-bar-search"
+          style={{ width: '100%', maxWidth: '320px', minWidth: 'min(250px, 100%)' }}
         />
       )}
       

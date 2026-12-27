@@ -10,7 +10,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
-using FirebaseAdmin.Auth;
 
 namespace BeautyBookingSystem.Application.Services
 {
@@ -19,41 +18,39 @@ namespace BeautyBookingSystem.Application.Services
         private readonly IUnitOfWork _unitOfWork;
         private readonly IMapper _mapper;
         private readonly ICurrentUserService _currentUserService;
+        private readonly IFirebasePhoneTokenValidator _firebaseTokenValidator;
 
-        public WithdrawalService(IUnitOfWork unitOfWork, IMapper mapper, ICurrentUserService currentUserService)
+        public WithdrawalService(
+            IUnitOfWork unitOfWork,
+            IMapper mapper,
+            ICurrentUserService currentUserService,
+            IFirebasePhoneTokenValidator firebaseTokenValidator)
         {
             _unitOfWork = unitOfWork;
             _mapper = mapper;
             _currentUserService = currentUserService;
+            _firebaseTokenValidator = firebaseTokenValidator;
         }
         public async Task<bool> CreateRequestAsync(CreateWithdrawalDto dto)
         {
             int storeId = await _currentUserService.GetCurrentStoreIdAsync();
 
-            var store = await _unitOfWork.StoreRepository.GetByIdAsync(storeId);
-            if (store == null) 
+            var initialStore = await _unitOfWork.StoreRepository.GetQueryable()
+                .AsNoTracking()
+                .FirstOrDefaultAsync(candidate => candidate.Id == storeId);
+            if (initialStore == null)
                 throw new BadRequestException("Không tìm thấy cửa hàng.");
 
             if (string.IsNullOrEmpty(dto.FirebaseIdToken))
-            throw new BadRequestException("Yêu cầu mã xác thực OTP để rút tiền.");
+                throw new BadRequestException("Yêu cầu mã xác thực OTP để rút tiền.");
 
-            FirebaseToken decodedToken;
-            try
-            {
-                decodedToken = await FirebaseAuth.DefaultInstance.VerifyIdTokenAsync(dto.FirebaseIdToken);
-            }
-            catch (Exception)
-            {
-                throw new BadRequestException("Mã xác thực OTP không hợp lệ hoặc đã hết hạn.");
-            }
-
-            string verifiedPhone = decodedToken.Claims.TryGetValue("phone_number", out var phoneObj) 
-                                ? phoneObj.ToString()! : "";
+            var verifiedPhone = await _firebaseTokenValidator
+                .GetVerifiedPhoneNumberAsync(dto.FirebaseIdToken);
 
             if (string.IsNullOrEmpty(verifiedPhone))
                 throw new BadRequestException("Không lấy được số điện thoại từ hệ thống xác thực.");
 
-            var owner = await _unitOfWork.UserRepository.GetByIdAsync(store.OwnerId);
+            var owner = await _unitOfWork.UserRepository.GetByIdAsync(initialStore.OwnerId);
             if (owner == null)
                 throw new BadRequestException("Không tìm thấy thông tin chủ cửa hàng.");
 
@@ -62,21 +59,18 @@ namespace BeautyBookingSystem.Application.Services
                 throw new BadRequestException("Số điện thoại xác thực OTP không khớp với số điện thoại của tài khoản chủ cửa hàng.");
             }
 
+            using var transaction = await _unitOfWork.BeginTransactionAsync(
+                System.Data.IsolationLevel.ReadCommitted);
+            await _unitOfWork.AcquireResourceLockAsync($"store-wallet:{storeId}");
+
+            var store = await _unitOfWork.StoreRepository.GetByIdAsync(storeId);
+            if (store == null)
+                throw new BadRequestException("Không tìm thấy cửa hàng.");
+
             ValidateStoreForWithdrawal(store, dto.Amount);
 
             decimal balanceBefore = store.WalletBalance;
-            store.WalletBalance -= dto.Amount; 
-
-            var transaction = new WalletTransaction
-            {
-                StoreId = storeId,
-                Amount = -dto.Amount,
-                Type = TransactionType.Withdrawal, 
-                Status = TransactionStatus.Pending, 
-                BalanceBefore = balanceBefore,
-                BalanceAfter = store.WalletBalance,
-                Description = $"Rút tiền về TK {store.BankName} - {store.BankAccountNumber}"
-            };
+            store.WalletBalance -= dto.Amount;
             var request = new WithdrawalRequest
             {
                 StoreId = storeId,
@@ -87,11 +81,24 @@ namespace BeautyBookingSystem.Application.Services
                 Status = WithdrawalStatus.Pending
             };
 
-            await _unitOfWork.WalletTransactionRepository.AddAsync(transaction);
             await _unitOfWork.WithdrawalRequestRepository.AddAsync(request);
             _unitOfWork.StoreRepository.Update(store);
+            await _unitOfWork.SaveChangesAsync();
 
-            return await _unitOfWork.SaveChangesAsync() > 0;
+            await _unitOfWork.WalletTransactionRepository.AddAsync(new WalletTransaction
+            {
+                StoreId = storeId,
+                Amount = -dto.Amount,
+                Type = TransactionType.Withdrawal,
+                Status = TransactionStatus.Pending,
+                BalanceBefore = balanceBefore,
+                BalanceAfter = store.WalletBalance,
+                Description = $"Withdrawal request #{request.Id}"
+            });
+
+            var changes = await _unitOfWork.SaveChangesAsync();
+            await transaction.CommitAsync();
+            return changes > 0;
         }
        public async Task<bool> ApproveRequestAsync(int requestId, ApproveWithdrawalDto dto)
 {
@@ -101,6 +108,17 @@ namespace BeautyBookingSystem.Application.Services
     }
 
     int adminId = _currentUserService.GetUserId();
+
+    var initialRequest = await _unitOfWork.WithdrawalRequestRepository.GetQueryable()
+        .AsNoTracking()
+        .FirstOrDefaultAsync(candidate => candidate.Id == requestId);
+    if (initialRequest == null)
+        throw new BadRequestException("Không tìm thấy yêu cầu rút tiền.");
+
+    using var transaction = await _unitOfWork.BeginTransactionAsync(
+        System.Data.IsolationLevel.ReadCommitted);
+    await _unitOfWork.AcquireResourceLockAsync($"store-wallet:{initialRequest.StoreId}");
+    await _unitOfWork.AcquireResourceLockAsync($"withdrawal-request:{requestId}");
 
     var request = await _unitOfWork.WithdrawalRequestRepository.GetByIdAsync(requestId);
     ValidatePendingRequest(request);
@@ -112,8 +130,7 @@ namespace BeautyBookingSystem.Application.Services
         .Where(t => t.StoreId == request.StoreId 
                  && t.Type == TransactionType.Withdrawal 
                  && t.Status == TransactionStatus.Pending
-                 && t.Amount == -request.Amount)
-        .OrderByDescending(t => t.CreatedAt)
+                 && t.Description == $"Withdrawal request #{requestId}")
         .FirstOrDefaultAsync();
 
     if (pendingTransaction != null)
@@ -123,11 +140,24 @@ namespace BeautyBookingSystem.Application.Services
     }
 
     _unitOfWork.WithdrawalRequestRepository.Update(request);
-    return await _unitOfWork.SaveChangesAsync() > 0;
+    var changes = await _unitOfWork.SaveChangesAsync();
+    await transaction.CommitAsync();
+    return changes > 0;
 }
         public async Task<bool> RejectRequestAsync(int requestId, RejectWithdrawalDto dto)
         {
             int adminId = _currentUserService.GetUserId();
+
+            var initialRequest = await _unitOfWork.WithdrawalRequestRepository.GetQueryable()
+                .AsNoTracking()
+                .FirstOrDefaultAsync(candidate => candidate.Id == requestId);
+            if (initialRequest == null)
+                throw new BadRequestException("Không tìm thấy yêu cầu rút tiền.");
+
+            using var transaction = await _unitOfWork.BeginTransactionAsync(
+                System.Data.IsolationLevel.ReadCommitted);
+            await _unitOfWork.AcquireResourceLockAsync($"store-wallet:{initialRequest.StoreId}");
+            await _unitOfWork.AcquireResourceLockAsync($"withdrawal-request:{requestId}");
 
             var request = await _unitOfWork.WithdrawalRequestRepository.GetByIdAsync(requestId);
             ValidatePendingRequest(request);
@@ -143,8 +173,7 @@ namespace BeautyBookingSystem.Application.Services
                 .Where(t => t.StoreId == request.StoreId 
                          && t.Type == TransactionType.Withdrawal 
                          && t.Status == TransactionStatus.Pending
-                         && t.Amount == -request.Amount)
-                .OrderByDescending(t => t.CreatedAt)
+                         && t.Description == $"Withdrawal request #{requestId}")
                 .FirstOrDefaultAsync();
 
             if (pendingTransaction != null)
@@ -172,7 +201,9 @@ namespace BeautyBookingSystem.Application.Services
             _unitOfWork.WithdrawalRequestRepository.Update(request);
             _unitOfWork.StoreRepository.Update(store);
 
-            return await _unitOfWork.SaveChangesAsync() > 0;
+            var changes = await _unitOfWork.SaveChangesAsync();
+            await transaction.CommitAsync();
+            return changes > 0;
         }
 
         public async Task<IEnumerable<WithdrawalRequestDto>> GetStoreRequestsAsync()

@@ -7,6 +7,27 @@ import '../models/store_booking_model.dart';
 import '../models/booking_bill_model.dart';
 
 class StoreBookingApi {
+  static Future<List<StoreBookingListModel>> getCalendarBookings({
+    required DateTime fromDate,
+    required DateTime toDate,
+    int? staffId,
+  }) async {
+    final queryParameters = <String, String>{
+      'fromDate': DateFormat('yyyy-MM-dd').format(fromDate),
+      'toDate': DateFormat('yyyy-MM-dd').format(toDate),
+      if (staffId != null) 'staffId': staffId.toString(),
+    };
+    final queryString = Uri(queryParameters: queryParameters).query;
+    final json = await ApiClient.get(
+      '/api/StoreBookings/calendar?$queryString',
+    );
+    final List data = json is List ? json : (json['data'] ?? []);
+
+    return data
+        .map((item) => StoreBookingListModel.fromJson(item))
+        .toList();
+  }
+
 static Future<List<StoreBookingListModel>> getBookings({
   String? status,
   int? staffId,

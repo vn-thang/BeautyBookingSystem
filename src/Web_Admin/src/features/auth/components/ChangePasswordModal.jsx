@@ -42,8 +42,8 @@ const ChangePasswordModal = ({ open, onClose }) => {
     <Modal
       title={
         <Space style={{ marginBottom: 12 }}>
-            <div style={{ backgroundColor: '#F5F3FF', padding: '8px', borderRadius: '50%', display: 'flex' }}>
-                <SafetyCertificateOutlined style={{ color: '#4318FF', fontSize: '18px' }} />
+            <div style={{ backgroundColor: '#F4EFFA', padding: '8px', borderRadius: '50%', display: 'flex' }}>
+                <SafetyCertificateOutlined style={{ color: '#7652B5', fontSize: '18px' }} />
             </div>
             <Text strong style={{ fontSize: 18, color: '#1E293B' }}>Cập nhật Mật khẩu mới</Text>
         </Space>
@@ -52,7 +52,7 @@ const ChangePasswordModal = ({ open, onClose }) => {
       onCancel={handleCancel}
       footer={null}
       centered
-      destroyOnClose
+      destroyOnHidden
       width={450}
     >
       <div style={{ backgroundColor: '#F8FAFC', padding: '12px 16px', borderRadius: '8px', border: '1px dashed #CBD5E1', marginBottom: '24px' }}>
@@ -120,7 +120,7 @@ const ChangePasswordModal = ({ open, onClose }) => {
             type="primary" 
             htmlType="submit" 
             loading={loading} 
-            style={{ borderRadius: '8px', backgroundColor: '#4318FF' }}
+            style={{ borderRadius: '8px' }}
           >
             Cập nhật mật khẩu
           </Button>
